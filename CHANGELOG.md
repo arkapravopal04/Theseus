@@ -3,7 +3,12 @@
 Releases are tagged `vX.Y.Z`; the floating `v1` tag (what `uses: arkapravopal04/theseus@v1`
 resolves to) is moved to each new 1.x release by `.github/workflows/release.yml`.
 
-## 1.2.0 — unreleased
+## 1.2.1
+
+No code changes from 1.2.0. This release publishes the package to PyPI for the first time
+(`pipx install theseus-cad`); the 1.2.0 upload failed because PyPI had no publisher set up yet.
+
+## 1.2.0 — 2026-10-31
 
 ### Smarter diffs
 - Mirror images get their own verdict ("mirrored about XY; opposite hand"), proved the same way as
