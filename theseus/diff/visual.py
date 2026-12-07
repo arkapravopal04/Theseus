@@ -33,7 +33,22 @@ from theseus.render.scene import (
 ADDED = (0.18, 0.66, 0.30)
 REMOVED = (0.86, 0.22, 0.20)
 UNCHANGED = (0.86, 0.87, 0.90)
-DEVIATION_MAP = LinearSegmentedColormap.from_list("theseus-deviation", [REMOVED, UNCHANGED, ADDED])
+DEVIATION_GAMMA = 0.5  # colour ∝ |deviation|^γ: a change 1/5 the size of the largest still gets ~44% colour
+DEVIATION_DEAD_ZONE = 0.01  # share of the scale kept plain grey around 0
+
+
+def _deviation_map(gamma: float = DEVIATION_GAMMA, dead: float = DEVIATION_DEAD_ZONE) -> LinearSegmentedColormap:
+    """red ← grey → green, compressed so small deviations next to a large one stay visible.
+    Values are still placed linearly (scale bar ticks stay true); only the colour along it bends.
+    The small dead zone keeps unchanged surfaces grey: colormaps are looked up in 256 steps, so 0
+    lands half a step off centre, where the steep start of the curve would already tint it."""
+    linear = LinearSegmentedColormap.from_list("linear", [REMOVED, UNCHANGED, ADDED])
+    x = np.concatenate([np.linspace(-1, -dead, 128), [0.0], np.linspace(dead, 1, 128)])
+    bent = np.sign(x) * (np.clip((np.abs(x) - dead) / (1 - dead), 0, 1) ** gamma)
+    return LinearSegmentedColormap.from_list("theseus-deviation", list(zip((x + 1) / 2, linear((bent + 1) / 2))))
+
+
+DEVIATION_MAP = _deviation_map()
 GHOST_OPACITY = 0.22
 MICRO_FRACTION = 0.01  # changes smaller than this share of the part's size are shown as a deviation map
 

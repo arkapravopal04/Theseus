@@ -210,7 +210,7 @@ def compare_surfaces(old: Model, new: Model) -> PreciseDiff:
 
 
 MAX_COLOURED_VERTICES = 200_000
-_MAX_REFINE_PASSES = 10
+_MAX_REFINE_PASSES = 24  # 2-way splits: each pass halves a face's longest edge
 
 
 def _snap(vertices: np.ndarray, owners: np.ndarray, side: _Side) -> np.ndarray:
@@ -226,6 +226,29 @@ def _snap(vertices: np.ndarray, owners: np.ndarray, side: _Side) -> np.ndarray:
             p = proj.NearestPoint()
             out[k] = (p.X(), p.Y(), p.Z())
     return out
+
+
+def _bisect_longest(vertices: np.ndarray, faces: np.ndarray, pick: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Split each picked triangle in two across the middle of its longest edge. Unlike a 4-way
+    split this doesn't also halve a sliver's short side, so long thin triangles (a hole wall)
+    refine to the needed size with ~log2 instead of ~4^n pieces. Faces sharing a split edge share
+    its midpoint. Returns (vertices, faces): unpicked faces first in order, then each picked
+    face's two children in order, winding kept."""
+    tri = faces[pick]
+    lengths = np.stack([np.linalg.norm(vertices[tri[:, (k + 1) % 3]] - vertices[tri[:, k]], axis=1)
+                        for k in range(3)], axis=1)
+    k = lengths.argmax(axis=1)
+    rows = np.arange(len(pick))
+    a, b, c = tri[rows, k], tri[rows, (k + 1) % 3], tri[rows, (k + 2) % 3]
+    edges = np.sort(np.stack([a, b], axis=1), axis=1)
+    unique, mid_index = np.unique(edges, axis=0, return_inverse=True)
+    mid_index = mid_index.ravel()
+    mids = (vertices[unique[:, 0]] + vertices[unique[:, 1]]) / 2
+    m = len(vertices) + mid_index
+    children = np.stack([np.stack([a, m, c], axis=1), np.stack([m, b, c], axis=1)], axis=1).reshape(-1, 3)
+    kept = np.ones(len(faces), dtype=bool)
+    kept[pick] = False
+    return np.vstack([vertices, mids]), np.vstack([faces[kept], children])
 
 
 def signed_deviation(old: Model, new: Model, deflection: float,
@@ -265,21 +288,36 @@ def signed_deviation(old: Model, new: Model, deflection: float,
     vertices, faces = np.asarray(new_side.mesh.vertices), np.asarray(new_side.mesh.faces)
     owners = new_side.owners if new_side.surfaces is not None else None
     signed, limit = measure(vertices)
+    probed = np.zeros(len(faces), dtype=bool)
     for _ in range(_MAX_REFINE_PASSES if max_edge else 0):
         values = signed[faces]
         varies = values.max(axis=1) - values.min(axis=1) > limit[faces].max(axis=1)
         tri = vertices[faces]
         longest = np.linalg.norm(tri - np.roll(tri, 1, axis=1), axis=2).max(axis=1)
-        pick = np.nonzero(varies & (longest > max_edge))[0]
+        long = longest > max_edge
+        # Corners can agree while the inside differs: a widened straight hole's wall has vertices
+        # only on its rims, which lie on the old part's faces and read 0. Probe each long face's
+        # centre once (on the true surface) and split it if the centre disagrees with its corners.
+        probe = np.nonzero(long & ~varies & ~probed)[0]
+        if len(probe):
+            centres = tri[probe].mean(axis=1)
+            if owners is not None:
+                centres = _snap(centres, owners[probe], new_side)
+            c_signed, c_limit = measure(centres)
+            off = np.abs(c_signed - values[probe].mean(axis=1)) > np.maximum(c_limit, limit[faces[probe]].max(axis=1))
+            varies[probe[off]] = True
+            probed[probe] = True
+        pick = np.nonzero(varies & long)[0]
         if not len(pick):
             break
-        new_vertices, new_faces = trimesh.remesh.subdivide(vertices, faces, face_index=pick)
+        new_vertices, new_faces = _bisect_longest(vertices, faces, pick)
         added = np.arange(len(vertices), len(new_vertices))
+        # Unpicked faces keep their order; each picked face's 2 children are appended in order.
+        kept = np.ones(len(faces), dtype=bool)
+        kept[pick] = False
+        probed = np.concatenate([probed[kept], np.zeros(2 * len(pick), dtype=bool)])
         if owners is not None:
-            # Unpicked faces keep their order; each picked face's 4 children are appended in order.
-            kept = np.ones(len(faces), dtype=bool)
-            kept[pick] = False
-            owners = np.concatenate([owners[kept], np.repeat(owners[pick], 4)])
+            owners = np.concatenate([owners[kept], np.repeat(owners[pick], 2)])
             vertex_owner = np.empty(len(new_vertices), dtype=int)
             vertex_owner[new_faces.ravel()] = np.repeat(owners, 3)
             new_vertices[added] = _snap(new_vertices[added], vertex_owner[added], new_side)

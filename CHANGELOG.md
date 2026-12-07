@@ -3,6 +3,35 @@
 Releases are tagged `vX.Y.Z`; the floating `v1` tag (what `uses: arkapravopal04/theseus@v1`
 resolves to) is moved to each new 1.x release by `.github/workflows/release.yml`.
 
+## 1.3.0 — 2026-12-07
+
+### For AI agents: `theseus mcp`
+- `theseus mcp` runs theseus as an MCP server over stdio, so an agent that edits CAD (Claude Code,
+  the Claude desktop app, or any other MCP client) can check what it actually changed. Install it
+  with the new extra: `pipx install "theseus-cad[mcp]"`. See the README for setup.
+- Three tools, each returning markdown to read plus the same result as structured JSON:
+  - `inspect_cad(path)`: size, bounding box, volume, faces, holes and fillets of one part.
+  - `diff_cad(old, new)`: the verdict, the largest deviation, and every difference with what,
+    where and how much. Takes `sensitivity` and `units`. No images, so it's fast.
+  - `render_cad_diff(old, new)`: before, after and difference images. The views sheet is only
+    drawn when asked for (`include_views`).
+- The geometry kernel loads once, in a background process that stays warm, so only the first call
+  waits for it. A call that crashes the kernel or runs past its time limit (120 s, `--timeout`)
+  returns an error, and the next call starts on a fresh process.
+- Bad input comes back as a clear error with a code (`file_not_found`, `unsupported_format`,
+  `parse_error`, …) rather than a crash.
+
+### Fixed
+- Deviation maps missed a change inside a long face: a hole widened by 0.05 mm in a 200 mm block
+  read as unchanged along the middle of its wall. Long faces are now probed at their centre and
+  split until the change shows.
+- Small deviations next to a large one are visible in the deviation map: the colour scale now
+  follows a square root, with a 1% grey band so unchanged areas stay grey.
+- A `.step` file that isn't one (no `ISO-10303-21` header) now says so, and shows what the file
+  starts with, instead of a generic read error.
+- `theseus --version` and `theseus --help` start faster: the geometry kernel is only loaded by the
+  commands that need it.
+
 ## 1.2.1
 
 No code changes from 1.2.0. This release publishes the package to PyPI for the first time

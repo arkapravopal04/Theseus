@@ -48,6 +48,7 @@ theseus works the way you already work. Install it once, then pick whichever fit
 | two files | `theseus app` (or `theseus compare old.step new.step`) | a report in your browser |
 | a git repo, on any host | `theseus setup git` | `git diff` shows CAD changes as readable text |
 | a GitHub repo | `theseus setup github` | a report comment on every pull request |
+| an AI agent that edits CAD | `theseus mcp` ([set up once](#4-ai-agents-claude-code-and-other-mcp-clients)) | the agent can check what it changed |
 
 ### Install (once)
 
@@ -68,8 +69,8 @@ pipx install theseus-cad
 
 [`pipx`](https://pipx.pypa.io) puts the `theseus` command on your PATH in its own environment, so
 it can't clash with anything else. `uv tool install theseus-cad` does the same, and plain
-`pip install theseus-cad` works too. During the beta, before the first PyPI release, install
-straight from GitHub instead: `pipx install git+https://github.com/arkapravopal04/theseus.git`.
+`pip install theseus-cad` works too. For the latest unreleased code, install straight from GitHub:
+`pipx install git+https://github.com/arkapravopal04/theseus.git`.
 The download is large (~1.4 GB, mostly the OpenCascade geometry kernel and the VTK renderer).
 
 ### Update
@@ -206,6 +207,71 @@ Optional inputs (`with:`):
 | `max-file-mb` | `50` | Skip files larger than this |
 | `python-version` | `3.11` | 3.11 or newer |
 
+### 4. AI agents (Claude Code and other MCP clients)
+
+An agent that edits CAD can ask theseus what it actually changed — and catch the edits it didn't
+mean to make. theseus runs as an [MCP](https://modelcontextprotocol.io) server on your own machine;
+the agent hands it file paths, and no geometry leaves your computer.
+
+**1. Install with the MCP extra:**
+
+```bash
+pipx install "theseus-cad[mcp]"
+```
+
+Already have theseus installed without it? Add it with `pipx inject theseus-cad "mcp>=2.0"`
+(or `python -m pip install "theseus-cad[mcp]"` if you used pip). If `theseus mcp` still says the
+`mcp` package is missing, run `pipx uninstall theseus-cad` and install again: `pipx install --force`
+can leave the old environment in place.
+
+**2. Connect it to your agent**, then restart the agent so it picks the server up:
+
+- **Claude Code (terminal):**
+
+  ```bash
+  claude mcp add --scope user theseus -- theseus mcp
+  ```
+
+  `--scope user` makes it available in every project; leave it out to add it to the current
+  project only.
+
+- **Claude desktop app** (including its Code tab): open *Settings → Developer → Edit Config* and add
+  theseus to `claude_desktop_config.json`, using the full path that `where theseus` (Windows) or
+  `which theseus` (macOS, Linux) prints — the app doesn't see your terminal's PATH:
+
+  ```json
+  { "mcpServers": { "theseus": { "command": "C:\\Users\\you\\.local\\bin\\theseus.exe", "args": ["mcp"] } } }
+  ```
+
+  Quit the app completely (from the tray or menu bar, not just the window) and reopen it.
+
+- **Any other MCP client** (Cursor, VS Code, Windsurf, …): add the same entry to its MCP config,
+  with `"command": "theseus"` or the full path if the client can't find it. For a project-level
+  Claude Code setup, the same block goes in `.mcp.json` at the root of the repository.
+
+To check it's working, ask the agent to *"inspect_cad"* a STEP file; it should answer with the
+part's size, volume and features.
+
+**3. What the agent gets.** Three tools, each returning markdown to read plus the same result as
+JSON to check:
+
+| Tool | Does | Options |
+|---|---|---|
+| `inspect_cad(path)` | size, bounding box, volume, faces, holes and fillets of one part | `units` |
+| `diff_cad(old, new)` | the verdict, the largest deviation, and every difference with what, where and how much — fast, no images | `sensitivity` (`engineering`, `fine`, `exact`), `units` |
+| `render_cad_diff(old, new)` | before, after and difference images, for when it needs to look | `include_views` (front/top/right/iso sheet), `out_dir` (default: a temp folder), `units` |
+
+`inspect_cad` and `diff_cad` are read-only. A file that can't be read comes back as an error with a
+reason (not found, not a STEP file, unsupported format, …) rather than a crash.
+
+The geometry kernel loads once and stays loaded in a background process, so only the first call
+waits for it (a few seconds). A call that takes longer than 120 s is stopped and the next one
+starts fresh; change that with `theseus mcp --timeout 300`.
+
+The workflow that works best: tell the agent to run `diff_cad` after every edit and to compare the
+result with what it meant to change. In testing, that's how an agent caught its own accidental
+0.1 µm face split.
+
 ## Command reference
 
 | Command | |
@@ -215,6 +281,7 @@ Optional inputs (`with:`):
 | `theseus diff [BASE] [HEAD]` | every CAD file changed in this git repo; defaults: where this branch forked from main/master → the files on disk now |
 | `theseus setup git` | make `git diff` show CAD files as text (re-run safely any time) |
 | `theseus setup github` | write the pull-request workflow (`--force` replaces an existing one) |
+| `theseus mcp` | run an MCP server over stdio for AI agents (`--timeout S`, `--no-prewarm`) |
 | `theseus textconv FILE` | print a CAD file as text — what `git diff` uses |
 | `theseus [OLD] NEW --out report.md` | the original interface: a markdown report (`--images DIR`, `--png`, `--glb`) |
 | `theseus --version` | |
@@ -226,7 +293,7 @@ free rotate/zoom viewer. Commands exit with status 2 if a file can't be read or 
 
 ## Beta
 
-theseus 1.2 is a beta. What's solid: reading every listed format, the precise geometric diff
+theseus 1.3 is a beta. What's solid: reading every listed format, the precise geometric diff
 and its detection limits, the images, moved-part detection, the 3D viewer, and the local
 commands, all covered by an automated test suite. What still needs real-world mileage:
 
@@ -235,7 +302,8 @@ commands, all covered by an automated test suite. What still needs real-world mi
 - the GitHub comment on repositories other than this one, especially whether inline images show
   on private repositories (if they don't, use `images: artifact`);
 - Windows and macOS: supported and tested in CI, but most hands-on use so far has been on Linux;
-- very large assemblies (hundreds of MB).
+- very large assemblies (hundreds of MB);
+- the MCP server with agents other than Claude Code and the Claude desktop app.
 
 If a result is wrong or confusing, or a file won't load, please
 [open an issue](https://github.com/arkapravopal04/theseus/issues/new/choose) with the report text

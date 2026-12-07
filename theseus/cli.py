@@ -5,6 +5,7 @@
     theseus diff [BASE] [HEAD]      every CAD file changed in this git repo, in one report
     theseus setup git               make `git diff` show CAD changes as text
     theseus setup github            add the pull-request workflow to this repo
+    theseus mcp                     run an MCP server over stdio for AI agents
     theseus textconv FILE           a CAD file as text (what `setup git` uses)
     theseus [OLD] NEW --out r.md    the original interface: a markdown report
 
@@ -18,18 +19,14 @@ import os
 import sys
 
 import theseus
-from theseus.analyze import analyze_models
 from theseus.compare import SENSITIVITY, build_report, thresholds_for
-from theseus.export import export_mesh
 from theseus.formats import extensions
 from theseus.formats.units import MM_PER_UNIT
-from theseus.load import LoadError, load_model
-from theseus.render import render_preview
 
 EXIT_OK = 0
 EXIT_ERROR = 2
 
-COMMANDS = ("app", "compare", "diff", "setup", "textconv")
+COMMANDS = ("app", "compare", "diff", "mcp", "setup", "textconv")
 
 
 def _add_comparison_options(parser: argparse.ArgumentParser) -> None:
@@ -175,6 +172,21 @@ def _textconv(args) -> int:
     return EXIT_OK
 
 
+def _mcp(args) -> int:
+    try:
+        from theseus.mcp_server import run_stdio
+    except ImportError as e:
+        if e.name == "mcp" or (e.name or "").startswith("mcp."):
+            print(
+                "error: the `mcp` package is required for `theseus mcp`. "
+                "Install it with: pip install \"theseus-cad[mcp]\"",
+                file=sys.stderr,
+            )
+            return EXIT_ERROR
+        raise
+    return run_stdio(timeout=args.timeout, prewarm=not args.no_prewarm)
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="theseus",
@@ -221,6 +233,25 @@ def _parser() -> argparse.ArgumentParser:
     p = sub.add_parser("textconv", help="print a CAD file as text (used by `git diff` after `theseus setup git`)")
     p.add_argument("file")
     p.set_defaults(run=_textconv)
+
+    p = sub.add_parser(
+        "mcp",
+        help="run an MCP server over stdio for AI agents (Claude Code, etc.)",
+        description="Start a local Model Context Protocol (MCP) server over stdio exposing "
+        "inspect_cad, diff_cad, and render_cad_diff backed by a warm geometry engine.",
+    )
+    p.add_argument(
+        "--timeout",
+        type=float,
+        default=120.0,
+        help="per-call timeout in seconds before restarting the geometry worker (default: 120)",
+    )
+    p.add_argument(
+        "--no-prewarm",
+        action="store_true",
+        help="wait until the first tool call to load the geometry kernel",
+    )
+    p.set_defaults(run=_mcp)
     return parser
 
 
@@ -249,6 +280,11 @@ def main(argv: list[str] | None = None) -> int:
 
 def _legacy(argv: list[str]) -> int:
     """`theseus [OLD] NEW --out report.md`: the original interface, a markdown report."""
+    from theseus.analyze import analyze_models
+    from theseus.export import export_mesh
+    from theseus.load import LoadError, load_model
+    from theseus.render import render_preview
+
     parser = argparse.ArgumentParser(
         prog="theseus",
         description="Markdown report of a CAD file change (the original theseus interface; see `theseus --help` "

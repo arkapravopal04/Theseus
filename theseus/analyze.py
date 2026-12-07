@@ -108,7 +108,8 @@ def analyze_pair(old_path: str | None, new_path: str | None,
     return result, models
 
 
-def render_images(result: dict, models: dict[str, Model | None], image_dir: str, title: str) -> None:
+def render_images(result: dict, models: dict[str, Model | None], image_dir: str, title: str,
+                  views_sheet: bool = True) -> None:
     """Draw the file's images into image_dir (see theseus.images), recording their names in
     result["images"] or why they couldn't be drawn in result["images_error"]."""
     if result["old_error"] or result["new_error"] or not (models["old"] or models["new"]):
@@ -116,6 +117,7 @@ def render_images(result: dict, models: dict[str, Model | None], image_dir: str,
     try:
         from theseus.images import render_file_images
 
-        result["images"] = render_file_images(models["old"], models["new"], result["precise"], image_dir, title=title)
+        result["images"] = render_file_images(models["old"], models["new"], result["precise"], image_dir, title=title,
+                                              views_sheet=views_sheet)
     except Exception as e:  # noqa: BLE001 — the text report stands without pictures
         result["images_error"] = f"{type(e).__name__}: {e}"

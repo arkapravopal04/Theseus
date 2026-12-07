@@ -61,24 +61,29 @@ def _crash_name(returncode: int) -> str | None:
     return None
 
 
+def kill_tree(proc: subprocess.Popen) -> None:
+    """Kill a child started with start_new_session=(os.name == "posix") and its own children too.
+    Killing only the child leaves them holding its output pipes (the worker runs booleans in a
+    process of their own), and waiting on those pipes would then hang for as long as they live."""
+    if os.name == "posix":
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    else:
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, check=False)
+    proc.kill()
+
+
 def run_with_timeout(cmd: list[str], timeout: float, env: dict | None = None) -> subprocess.CompletedProcess:
     """subprocess.run(capture_output=True, timeout=...), except that a timeout kills the child's own
-    children too. Killing only the child leaves them holding its output pipes (the worker runs
-    booleans in a process of their own), and waiting on those pipes would then hang for as long as
-    they live, which the timeout exists to prevent. Raises subprocess.TimeoutExpired, like run()."""
-    posix = os.name == "posix"
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, start_new_session=posix)
+    children too (see kill_tree). Raises subprocess.TimeoutExpired, like run()."""
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+                            start_new_session=os.name == "posix")
     try:
         stdout, stderr = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        if posix:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except OSError:
-                pass
-        else:
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, check=False)
-        proc.kill()
+        kill_tree(proc)
         proc.communicate()
         raise
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
