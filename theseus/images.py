@@ -37,8 +37,9 @@ def numbered_findings(precise: dict | None) -> list[dict]:
 
 
 def render_file_images(old: Model | None, new: Model | None, precise: dict | None, out_dir: str,
-                       title: str = "") -> dict[str, str]:
+                       title: str = "", views_sheet: bool = True) -> dict[str, str]:
     """Render whichever images apply into out_dir, plus an interactive viewer page.
+    views_sheet=False skips the standard-views sheet (the slowest image).
     Returns {"before"|"after"|"diff"|"views"|"viewer": file name}."""
     os.makedirs(out_dir, exist_ok=True)
     lo, hi = union_bounds(old, new)
@@ -68,8 +69,13 @@ def render_file_images(old: Model | None, new: Model | None, precise: dict | Non
         diff_camera = Camera.fit(lo, hi, reserve_right=reserved_right(scale_bar is not None, detail is not None))
         render_scene(layers, os.path.join(out_dir, "diff.png"), diff_camera, markers=markers,
                      scale_bar=scale_bar, title=diff_title, legend=legend, detail=detail)
-        render_views(layers, os.path.join(out_dir, "views.png"), lo, hi, markers=markers, legend=legend)
-        images["diff"], images["views"] = "diff.png", "views.png"
+        images["diff"] = "diff.png"
+        views_path = os.path.join(out_dir, "views.png")
+        if views_sheet:
+            render_views(layers, views_path, lo, hi, markers=markers, legend=legend)
+            images["views"] = "views.png"
+        elif os.path.exists(views_path):
+            os.remove(views_path)  # a reused folder mustn't keep a sheet of some earlier change
         views["diff"] = layers
 
     if triangle_count(*views.values()) <= MAX_TRIANGLES:

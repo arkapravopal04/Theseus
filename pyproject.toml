@@ -40,6 +40,9 @@ dependencies = [
     "vtk",
 ]
 
+[project.optional-dependencies]
+mcp = ["mcp>=2.0"]
+
 [project.urls]
 Homepage = "https://github.com/arkapravopal04/theseus"
 Issues = "https://github.com/arkapravopal04/theseus/issues"

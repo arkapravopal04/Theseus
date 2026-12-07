@@ -198,6 +198,31 @@ def test_corrupt_step_is_a_load_error(tmp_path):
         load_model(str(path))
 
 
+@pytest.mark.parametrize("content, start", [
+    (b"this is not a STEP file\r\n", "it starts with 'this is not a STEP file'"),
+    (b"", "the file is empty"),
+    (b"\x00\x01\x02\xff binary", "it starts with binary data"),
+    (b"x" * 100, "it starts with '" + "x" * 40 + "…'"),
+])
+def test_step_without_header_says_so(tmp_path, content, start):
+    path = tmp_path / "not_cad.step"
+    path.write_bytes(content)
+    with pytest.raises(LoadError) as e:
+        load_model(str(path))
+    message = str(e.value)
+    assert "is not a STEP file" in message
+    assert "ISO-10303-21 header" in message
+    assert start in message
+
+
+def test_step_header_check_allows_bom_and_leading_whitespace(tmp_path):
+    path = tmp_path / "bom.step"
+    path.write_bytes(b"\xef\xbb\xbf\r\n  ISO-10303-21;\ngarbage\n")
+    with pytest.raises(LoadError) as e:
+        load_model(str(path))
+    assert "is not a STEP file" not in str(e.value)  # header found: the reader's own error
+
+
 def test_empty_mesh_is_a_load_error(tmp_path):
     path = tmp_path / "empty.obj"
     path.write_text("v 0 0 0\n")

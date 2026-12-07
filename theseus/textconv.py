@@ -37,38 +37,40 @@ def _face_lines(shape) -> list[str]:
     return [f"  {count}× {text}" if count > 1 else f"  {text}" for text, count in sorted(faces.items())]
 
 
-def _mesh_lines(mesh) -> list[str]:
-    # Vertex positions rounded to 1 nm, order-independent: any moved vertex changes the fingerprint.
+def fingerprint(mesh) -> str:
+    """Vertex positions rounded to 1 nm, order-independent: any moved vertex changes it."""
     rounded = np.round(np.asarray(mesh.vertices, dtype=float), _DECIMALS)
-    rows = np.unique(rounded, axis=0)
-    fingerprint = hashlib.sha256(rows.tobytes()).hexdigest()[:16]
+    return hashlib.sha256(np.unique(rounded, axis=0).tobytes()).hexdigest()[:16]
+
+
+def _mesh_lines(mesh) -> list[str]:
     return [f"  triangles: {len(mesh.faces)}", f"  vertices: {len(mesh.vertices)}",
-            f"  geometry fingerprint: {fingerprint}"]
+            f"  geometry fingerprint: {fingerprint(mesh)}"]
 
 
 def _mm(value, unit: str = "mm") -> str:
     return "n/a" if value is None else f"{value:.{_DECIMALS}f} {unit}"
 
 
-def _load(path: str):
+def load(path: str, units: str | None = None):
     """Load the file; a Git LFS pointer (what git hands textconv for an LFS-stored blob) is
     swapped for the real content first."""
     with open(path, "rb") as f:
         head = f.read(len(LFS_POINTER_PREFIX))
     if head != LFS_POINTER_PREFIX:
-        return load_model(path)
+        return load_model(path, units)
     with open(path, "rb") as f:
         content = _resolve_lfs(f.read(), os.path.basename(path))
     with tempfile.TemporaryDirectory() as tmp:
         real = os.path.join(tmp, os.path.basename(path))
         with open(real, "wb") as f:
             f.write(content)
-        return load_model(real)
+        return load_model(real, units)
 
 
 def summary(path: str) -> str:
     try:
-        model = _load(path)
+        model = load(path)
     except (LoadError, OSError) as e:
         return f"theseus: couldn't read this file as CAD ({e})\n"
     m = compute_metrics(model)

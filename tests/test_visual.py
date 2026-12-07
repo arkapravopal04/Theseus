@@ -78,6 +78,34 @@ def test_micro_change_uses_a_deviation_map_with_local_colour(tmp_path):
     assert v.detail is not None and v.detail[0][0] == pytest.approx(200, abs=1)
 
 
+def test_deviation_map_colours_a_widened_hole_wall(tmp_path):
+    """A straight hole's wall has vertices only on its rims, which sit on the old part's top and
+    bottom faces and read 0: the wall's own −0.05 mm must still be found and coloured."""
+    old, new, _, v = visual_for(step(block(length=200, hole_x=50), tmp_path / "a.step"),
+                                step(block(length=200, hole_x=50, hole_r=4.05), tmp_path / "b.step"))
+    assert v.mode == "deviation"
+    layer = v.layers[0]
+    radius = np.hypot(layer.vertices[:, 0] - 50, layer.vertices[:, 1] - 10)
+    mid_wall = (np.abs(radius - 4.05) < 1e-3) & (layer.vertices[:, 2] > 2) & (layer.vertices[:, 2] < 8)
+    assert mid_wall.sum() > 10
+    assert layer.scalars[mid_wall] == pytest.approx(-0.05, abs=1e-4)
+    far = np.abs(layer.vertices[:, 0] - 50) > 10
+    assert np.all(layer.scalars[far] == 0)
+
+
+def test_deviation_colours_stay_visible_next_to_a_larger_change():
+    """A change a fifth the size of the largest one still gets well over a fifth of full colour."""
+    from theseus.diff.visual import DEVIATION_MAP, UNCHANGED
+
+    full = np.linalg.norm(np.array(REMOVED) - UNCHANGED)
+    fifth = np.linalg.norm(np.array(DEVIATION_MAP(0.5 - 0.2 / 2)[:3]) - UNCHANGED)
+    assert fifth / full > 0.4
+    for centre in (0.5, 127 / 255, 128 / 255):  # 0 as the 256-step lookups (matplotlib, VTK) land on it
+        assert DEVIATION_MAP(centre)[:3] == pytest.approx(UNCHANGED, abs=0.01)
+    assert DEVIATION_MAP(0.0)[:3] == pytest.approx(REMOVED, abs=0.01)
+    assert DEVIATION_MAP(1.0)[:3] == pytest.approx(ADDED, abs=0.01)
+
+
 def test_identical_files_show_the_part_plainly(tmp_path):
     a = step(block(), tmp_path / "a.step")
     _, _, _, v = visual_for(a, step(block(), tmp_path / "b.step"))

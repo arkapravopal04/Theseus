@@ -10,6 +10,7 @@ that happens to share an extension (a compiled .obj object file) is recognised a
 
 from __future__ import annotations
 
+import importlib
 import os
 import re
 import struct
@@ -17,10 +18,23 @@ import zipfile
 from dataclasses import dataclass
 from typing import Callable
 
-from theseus.formats.brep import load_brep, load_iges, load_step
-from theseus.formats.mesh import load_mesh
 from theseus.formats.units import MM_PER_UNIT
 from theseus.model import LoadError, Model
+
+
+def _lazy(module: str, name: str) -> Callable[[str, str, str | None], Model]:
+    """A loader that imports its module on first use, so that detecting a format (all the MCP
+    server does in its own process) doesn't load the geometry kernel."""
+    def load(path: str, fmt: str, assume_units: str | None) -> Model:
+        return getattr(importlib.import_module(module), name)(path, fmt, assume_units)
+
+    return load
+
+
+_load_step = _lazy("theseus.formats.brep", "load_step")
+_load_iges = _lazy("theseus.formats.brep", "load_iges")
+_load_brep = _lazy("theseus.formats.brep", "load_brep")
+_load_mesh = _lazy("theseus.formats.mesh", "load_mesh")
 
 _HEAD_BYTES = 4096
 
@@ -85,18 +99,23 @@ class Format:
     # The extension is also used by common non-CAD files, so require the content to match.
     ambiguous_extension: bool = False
     has_units: bool = False  # the file declares its own length unit
+    # A header the format's standard requires every file to open with. A file with the extension
+    # but without the header is refused with that reason, instead of handing it to the reader,
+    # whose own error ("reader status IFSelect_RetFail") doesn't say what's wrong.
+    required_header: str | None = None
 
 
 FORMATS: tuple[Format, ...] = (
-    Format("step", (".step", ".stp", ".p21"), "brep", load_step, _sniff_step, has_units=True),
-    Format("iges", (".iges", ".igs"), "brep", load_iges, _sniff_iges, has_units=True),
-    Format("brep", (".brep", ".brp"), "brep", load_brep, _sniff_brep),
-    Format("stl", (".stl",), "mesh", load_mesh, _sniff_stl),
-    Format("3mf", (".3mf",), "mesh", load_mesh, _sniff_3mf, has_units=True),
-    Format("glb", (".glb",), "mesh", load_mesh, _sniff_glb, has_units=True),
-    Format("ply", (".ply",), "mesh", load_mesh, _sniff_ply),
-    Format("obj", (".obj",), "mesh", load_mesh, _sniff_obj, ambiguous_extension=True),
-    Format("off", (".off",), "mesh", load_mesh, _sniff_off, ambiguous_extension=True),
+    Format("step", (".step", ".stp", ".p21"), "brep", _load_step, _sniff_step, has_units=True,
+           required_header="ISO-10303-21"),
+    Format("iges", (".iges", ".igs"), "brep", _load_iges, _sniff_iges, has_units=True),
+    Format("brep", (".brep", ".brp"), "brep", _load_brep, _sniff_brep),
+    Format("stl", (".stl",), "mesh", _load_mesh, _sniff_stl),
+    Format("3mf", (".3mf",), "mesh", _load_mesh, _sniff_3mf, has_units=True),
+    Format("glb", (".glb",), "mesh", _load_mesh, _sniff_glb, has_units=True),
+    Format("ply", (".ply",), "mesh", _load_mesh, _sniff_ply),
+    Format("obj", (".obj",), "mesh", _load_mesh, _sniff_obj, ambiguous_extension=True),
+    Format("off", (".off",), "mesh", _load_mesh, _sniff_off, ambiguous_extension=True),
 )
 
 _BY_EXTENSION = {ext: f for f in FORMATS for ext in f.extensions}
@@ -119,10 +138,28 @@ def paths_filter() -> list[str]:
     return ["**." + "".join(f"[{c}{c.upper()}]" if c.isalpha() else c for c in ext[1:]) for ext in extensions()]
 
 
+def _read_head(path: str) -> bytes:
+    with open(path, "rb") as f:
+        return f.read(_HEAD_BYTES)
+
+
+def _describe_start(head: bytes) -> str:
+    """What a file opens with, short and safe to print: its first line if that's plain text."""
+    first = head.lstrip(b"\xef\xbb\xbf \t\r\n").split(b"\n", 1)[0].rstrip(b"\r")
+    if not first:
+        return "the file is empty" if not head.strip() else "it starts with blank lines only"
+    try:
+        text = first.decode("ascii")
+    except UnicodeDecodeError:
+        return "it starts with binary data"
+    if not text.isprintable():
+        return "it starts with binary data"
+    return f"it starts with {text[:40] + ('…' if len(text) > 40 else '')!r}"
+
+
 def detect(path: str) -> Format | None:
     """Work out a file's format. Returns None if it isn't a CAD file theseus can read."""
-    with open(path, "rb") as f:
-        head = f.read(_HEAD_BYTES)
+    head = _read_head(path)
     size = os.path.getsize(path)
 
     by_ext = _BY_EXTENSION.get(os.path.splitext(path)[1].lower())
@@ -151,6 +188,12 @@ def load_model(path: str, assume_units: str | None = None) -> Model:
     fmt = detect(path)
     if fmt is None:
         raise LoadError(f"{path} is not a recognised CAD file")
+    if fmt.required_header is not None:
+        head = _read_head(path)
+        if not fmt.sniff(path, head, os.path.getsize(path)):
+            raise LoadError(f"{path} is not a {fmt.name.upper()} file: it doesn't open with the "
+                            f"{fmt.required_header} header every {fmt.name.upper()} file has "
+                            f"({_describe_start(head)})")
     model = fmt.loader(path, fmt.name, None if fmt.has_units else assume_units)
 
     if model.kind == "brep" and (model.shape is None or model.shape.IsNull()):
