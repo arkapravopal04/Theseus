@@ -1,5 +1,10 @@
 # theseus
 
+[![PyPI](https://img.shields.io/pypi/v/theseus-cad)](https://pypi.org/project/theseus-cad/)
+[![Python](https://img.shields.io/pypi/pyversions/theseus-cad)](https://pypi.org/project/theseus-cad/)
+[![Tests](https://github.com/arkapravopal04/Theseus/actions/workflows/test.yml/badge.svg)](https://github.com/arkapravopal04/Theseus/actions/workflows/test.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/arkapravopal04/Theseus/blob/main/LICENSE)
+
 See exactly what changed in a CAD file — which hole grew, which wall moved, and by how much,
 down to a thousandth of a millimetre — without opening CAD software. `theseus` compares two versions of a STEP, IGES,
 BREP, STL, 3MF, OBJ, PLY, OFF or GLB file geometrically, and reports every difference with
@@ -10,7 +15,7 @@ is never sent to an outside service.
 
 | Before | After | What changed |
 |:-:|:-:|:-:|
-| ![Before](docs/example-before.png) | ![After](docs/example-after.png) | ![Difference](docs/example-diff.png) |
+| ![Before](https://raw.githubusercontent.com/arkapravopal04/Theseus/main/docs/example-before.png) | ![After](https://raw.githubusercontent.com/arkapravopal04/Theseus/main/docs/example-after.png) | ![Difference](https://raw.githubusercontent.com/arkapravopal04/Theseus/main/docs/example-diff.png) |
 
 ```
 $ theseus compare bracket@v1.step bracket@v2.step
@@ -27,7 +32,7 @@ Add `--technical` for the face-level wording instead (`plane y = 23.000 → 21.5
 That hole moved 0.5 mm without changing the part's volume or bounding box — a numbers-only
 diff would call it unchanged. A **1 µm** change is still unmissable, with a zoomed detail:
 
-![A 1 µm face offset, shown as a deviation map with a zoomed detail](docs/example-micro.png)
+![A 1 µm face offset, shown as a deviation map with a zoomed detail](https://raw.githubusercontent.com/arkapravopal04/Theseus/main/docs/example-micro.png)
 
 Every PR comment starts with a summary of what changed, then one expandable section per file:
 
@@ -66,7 +71,7 @@ and sets it up; `theseus doctor` checks it all later. Or pick one by hand:
 | two files | `theseus app` (or `theseus compare old.step new.step`) | a report in your browser |
 | a git repo, on any host | `theseus setup git` | `git diff` shows CAD changes as readable text |
 | a GitHub repo | `theseus setup github` | a report comment on every pull request |
-| an AI agent that edits CAD | `theseus mcp` ([set up once](#4-ai-agents-claude-code-and-other-mcp-clients)) | the agent can check what it changed |
+| an AI agent that edits CAD | `theseus mcp` ([set up once](https://github.com/arkapravopal04/Theseus#4-ai-agents-claude-code-and-other-mcp-clients)) | the agent can check what it changed |
 
 ### Install (once)
 
@@ -118,13 +123,13 @@ report — summary, every difference with its location and size, before/after/di
 images, and an interactive 3D view. It all runs on your computer; the files are deleted as soon
 as they've been compared and nothing is uploaded anywhere.
 
-![The drag-and-drop page](docs/example-app.png)
+![The drag-and-drop page](https://raw.githubusercontent.com/arkapravopal04/Theseus/main/docs/example-app.png)
 
 From a terminal, `theseus compare old.step new.step` does the same and opens the report
 directly. Add `--out FOLDER` to keep the report (it's a folder with `report.html` and its
 images, so you can zip it and send it to someone who doesn't have theseus).
 
-![The report page](docs/example-report.png)
+![The report page](https://raw.githubusercontent.com/arkapravopal04/Theseus/main/docs/example-report.png)
 
 ### 2. Your git repository (GitLab, Bitbucket, your own server, offline)
 
@@ -402,7 +407,7 @@ unit the other file shows is wrong); for a STEP or IGES file, re-export it in th
    malformed file that crashes or hangs the geometry kernel becomes one "Skipped" line, not a
    failed run. Exact formats are loaded with OpenCascade (`OCP`); meshes with `trimesh`.
 4. The geometry is compared face by face (or surface to surface for meshes — see
-   [Precision](#precision)), alongside volume, area, bounding box and centre of mass. A part
+   [Precision](https://github.com/arkapravopal04/Theseus#precision)), alongside volume, area, bounding box and centre of mass. A part
    whose volume, area and moments of inertia are unchanged is tested for a rigid move, then a
    mirror image: the old version, moved or reflected, must match the new one exactly before it's
    reported that way. If neither fits and the part still looks moved as well as edited, the

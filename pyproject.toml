@@ -10,8 +10,10 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"  # the OpenCascade wheels (cadquery-ocp) start at 3.11
-keywords = ["cad", "step", "stl", "diff", "git", "mechanical engineering", "opencascade", "code review"]
+keywords = ["cad", "step", "iges", "stl", "3mf", "diff", "git", "pull request", "code review", "mechanical engineering", "opencascade", "mcp", "ai agents"]
 classifiers = [
+    "Environment :: Console",
+    "Environment :: Web Environment",
     "Development Status :: 4 - Beta",
     "Intended Audience :: Manufacturing",
     "Intended Audience :: Science/Research",
@@ -20,6 +22,7 @@ classifiers = [
     "Operating System :: MacOS",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -46,9 +49,12 @@ dependencies = [
 mcp = []  # kept so `pip install "theseus-cad[mcp]"` still works; mcp is now a normal dependency
 
 [project.urls]
-Homepage = "https://github.com/arkapravopal04/theseus"
-Issues = "https://github.com/arkapravopal04/theseus/issues"
-Changelog = "https://github.com/arkapravopal04/theseus/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/arkapravopal04/Theseus"
+Documentation = "https://github.com/arkapravopal04/Theseus#readme"
+Source = "https://github.com/arkapravopal04/Theseus"
+Changelog = "https://github.com/arkapravopal04/Theseus/blob/main/CHANGELOG.md"
+"Release notes" = "https://github.com/arkapravopal04/Theseus/releases"
+Issues = "https://github.com/arkapravopal04/Theseus/issues"
 
 [project.scripts]
 theseus = "theseus.cli:main"

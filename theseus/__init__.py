@@ -1,3 +1,3 @@
 """theseus: render and diff CAD files without needing CAD software installed."""
 
-__version__ = "1.4.0"
+__version__ = "1.4.1"

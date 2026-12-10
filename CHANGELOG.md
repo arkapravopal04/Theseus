@@ -3,6 +3,13 @@
 Releases are tagged `vX.Y.Z`; the floating `v1` tag (what `uses: arkapravopal04/theseus@v1`
 resolves to) is moved to each new 1.x release by `.github/workflows/release.yml`.
 
+## 1.4.1 — 2026-12-10
+
+Docs and package page only; no change to what theseus does.
+- The PyPI page now shows the example pictures (absolute image links) and working section links.
+- Badges (version, Python, tests, license), and more links on the package page: documentation,
+  source, release notes.
+
 ## 1.4.0 — 2026-12-10
 
 The frictionless release: fewer words to decode, fewer ways to be misled, faster, and easier to set up.
