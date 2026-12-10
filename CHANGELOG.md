@@ -3,6 +3,86 @@
 Releases are tagged `vX.Y.Z`; the floating `v1` tag (what `uses: arkapravopal04/theseus@v1`
 resolves to) is moved to each new 1.x release by `.github/workflows/release.yml`.
 
+## 1.4.0 — 2026-12-10
+
+The frictionless release: fewer words to decode, fewer ways to be misled, faster, and easier to set up.
+
+### Plain wording by default
+- Reports, the terminal summary, pull-request comments, the app and MCP now say what changed in
+  ordinary sentences: "slot got 3 mm narrower (46 → 43 mm)", "hole moved 20 mm in +X". Numbers are
+  rounded to what matters (a change is never printed as "0 mm"); side effects of a change (corners and
+  edges that moved with it) are set apart from the changes instead of counted as changes. A file with
+  several changes names the most important ones first in its one-line summary (a hole before the
+  part's overall size) and counts the rest ("+2 more"). `--technical` (or the "Technical wording" box in the app, or
+  `technical` in MCP) brings back the old wording with faces, planes and offsets.
+- Help text and option descriptions use plain words too.
+
+### More trustworthy
+- A part that only moved, rotated or was mirrored says so ("part rotated 30° about Z; its shape is
+  unchanged") instead of listing every face. A move plus an edit reports both.
+- Different units (a file in inches against one in millimetres) and assemblies compared with a
+  single part now come with a warning at the top of the report. When the files match once rescaled,
+  the summary says so ("these look like different units ... but the shape is the same") instead of
+  listing a 1000%+ volume change. A GLB whose part reads as metres-sized says that first too.
+- Files with several bodies (assemblies, multi-body parts) are compared body by body.
+- IGES surface models are sewn into solids, so they get volumes and the same feature wording as STEP.
+- Tiny changes are detected and named as tiny, and a re-export of the same part reads as identical.
+
+### Faster
+- Images are 49-66% faster to draw. The text answer is printed first and the pictures follow.
+- The standard-views sheet is opt-in (`--views`).
+- MCP results are cached, so asking again is instant.
+
+### Clearer errors
+- Every surface (compare, diff, the app, CI, `git diff`, MCP) says the same thing about a file it can't
+  read, with the next step: "export it as STEP or STL" for SolidWorks, Inventor, Fusion, CATIA, NX and
+  DWG files, "unzip it" for archives.
+- A failed detailed comparison says what still works ("showing size and volume only") and what to do.
+- Mistyped commands get a "did you mean"; a bad option, a missing file argument and an unknown
+  revision in `theseus diff` get one plain line instead of a usage dump or git's own error.
+- On an old Windows console (code page 437 or 1252), symbols print as ASCII ("->", "dia ") instead of
+  garbage; pipes and files still get UTF-8.
+
+### For AI agents
+- Smaller MCP payloads, an `expect` argument on `diff_cad` ("hole wider by 2 mm") that reports whether
+  the edit did what was intended and nothing else, a per-call `timeout_s`, and `theseus mcp --check`
+  to print the config to paste and run a self-test.
+
+### Setup in one command
+- `theseus setup` with no target finds git, GitHub and AI tools (Claude Desktop, including the
+  Microsoft Store build, Claude Code, Cursor, VS Code, Windsurf) and sets each up after one question;
+  `--yes` takes the defaults. Without a terminal it only prints what it would do.
+- `theseus setup ai` adds theseus to each AI tool's config: other servers are kept, a `.bak-theseus`
+  backup is made, a file that isn't plain JSON is left alone, and a self-test runs afterwards.
+- `theseus doctor` (= `theseus setup --check`): one line per thing, with the command that fixes each
+  problem.
+- README: an "Add theseus to VS Code" install link.
+
+### Git setup
+- `theseus setup git` writes an absolute path to theseus (falling back to the raw file if it moves),
+  works with Git LFS (it keeps the theseus lines after the LFS ones in `.gitattributes`, so CAD files
+  stored in LFS still diff as text), and `--check` verifies the result. Its output is a short summary
+  instead of the raw git config line.
+- The git command carries the theseus version, so after an upgrade and one `theseus setup git`, git
+  stops reusing results from the old version. A slow file prints "theseus: reading part.step..." while
+  git waits.
+
+### Install and MCP changes
+- `mcp` is now a normal dependency (the `[mcp]` extra is empty and kept only so old install commands
+  still work): `theseus mcp` works after any install, at the cost of a slightly larger install.
+- `charset-normalizer` is now a dependency (trimesh needs it to report a damaged mesh file plainly),
+  and the package metadata uses an SPDX license expression (newer setuptools requires it).
+- MCP payloads: `schema_version` and timing moved under `debug`, and error payloads no longer carry
+  `schema_version`. Clients reading `schema_version` at the top level need to look under `debug`.
+
+### 3D viewer
+- CAD-style navigation: rotate around the point under the mouse, Z stays up, zoom toward the mouse,
+  right-, middle- or Shift-drag to pan, double-click or F to fit, pinch on touch screens.
+- Standard views (Iso, Front, Top, Right, Fit) and Solid / See-through / Wireframe. Removed material
+  is see-through in the difference view.
+- The viewer's text, legend and coordinates are rounded, follow `--technical`, and the numbered
+  markers in `diff.png` match the change list exactly.
+
 ## 1.3.0 — 2026-12-07
 
 ### For AI agents: `theseus mcp`

@@ -31,10 +31,10 @@ MAX_UPLOAD_MB = 500
 
 class App:
     def __init__(self, thresholds: Thresholds = DEFAULT_THRESHOLDS, units: str | None = None,
-                 host: str = "127.0.0.1", port: int = 0):
+                 host: str = "127.0.0.1", port: int = 0, technical: bool = False):
         self.token = secrets.token_urlsafe(16)
         self.workdir = tempfile.mkdtemp(prefix="theseus-app-")
-        self.thresholds, self.units = thresholds, units
+        self.thresholds, self.units, self.technical = thresholds, units, technical
         self._lock = threading.Lock()
         self._count = 0
         app = self
@@ -60,8 +60,10 @@ class App:
         self.server.server_close()
         shutil.rmtree(self.workdir, ignore_errors=True)
 
-    def compare(self, uploads: dict[str, tuple[str, bytes]]) -> dict:
-        """uploads: field ("old"/"new") -> (file name, content). Returns the JSON for the page."""
+    def compare(self, uploads: dict[str, tuple[str, bytes]], technical: bool | None = None) -> dict:
+        """uploads: field ("old"/"new") -> (file name, content). Returns the JSON for the page.
+        technical: the face-level wording instead of plain sentences (default: the app's setting)."""
+        technical = self.technical if technical is None else technical
         with self._lock:
             self._count += 1
             run = f"r{self._count}"
@@ -81,11 +83,12 @@ class App:
             if names["old"] and names["old"] == names["new"]:
                 names["old"] += " (old)"
             report, results, errors = compare_files(paths["old"], paths["new"], out_dir, units=self.units,
-                                                    thresholds=self.thresholds, names=(names["old"], names["new"]))
+                                                    thresholds=self.thresholds, names=(names["old"], names["new"]),
+                                                    technical=technical)
         finally:
             shutil.rmtree(upload_dir, ignore_errors=True)  # the uploads; the report folder stays
         return {"report": f"/{self.token}/{run}/report.html",
-                "summary": summary_lines(results, {}, self.thresholds), "errors": errors}
+                "summary": summary_lines(results, {}, self.thresholds, technical), "errors": errors}
 
 
 def parse_multipart(content_type: str, body: bytes) -> dict[str, tuple[str, bytes]]:
@@ -158,7 +161,9 @@ class _Handler(BaseHTTPRequestHandler):
         if not uploads:
             return self._json(400, {"error": "drop at least one file"})
         try:
-            self._json(200, self.owner.compare(uploads))
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            technical = query["technical"][0] == "1" if "technical" in query else None
+            self._json(200, self.owner.compare(uploads, technical))
         except Exception as e:  # report it on the page rather than leave it spinning
             self._json(500, {"error": f"comparison failed: {e}"})
 
@@ -181,6 +186,7 @@ h1 { margin:0 0 4px; font-size:24px; } p.lead { color:var(--muted); margin:0 0 2
 .drop.over { border-color:var(--accent); background:var(--hover); }
 .drop.has { border-style:solid; border-color:var(--accent); }
 .drop strong { font-size:16px; } .drop .file { color:var(--accent); word-break:break-all; } .drop .hint { color:var(--muted); font-size:13px; }
+.option { margin-left:14px; color:var(--muted); font-size:14px; }
 button { margin-top:20px; font:inherit; font-weight:600; padding:10px 22px; border:0; border-radius:8px;
   background:var(--accent); color:#fff; cursor:pointer; } button:disabled { opacity:.45; cursor:default; }
 #status { margin-top:16px; } #status ul { padding-left:20px; } .error { color:#dc2626; }
@@ -193,14 +199,15 @@ a.open { display:inline-block; padding:9px 18px; border-radius:8px; background:v
 </style></head>
 <body><main>
 <h1>Compare two CAD files</h1>
-<p class="lead">Drop the old and the new version of a part. theseus shows what changed, where, and by how much.</p>
+<p class="lead">Drop the old and the new version of a part. You'll see what changed in plain words: which hole got wider, which wall moved, by how much.</p>
 <div class="drops">
   <label class="drop" id="drop-old"><strong>Old version</strong><span class="file">drop a file or click to choose</span>
-    <span class="hint">optional — leave empty to just inspect the new file</span><input type="file" id="old" accept="{accept}"></label>
+    <span class="hint">optional — leave empty to just look at the new file</span><input type="file" id="old" accept="{accept}"></label>
   <label class="drop" id="drop-new"><strong>New version</strong><span class="file">drop a file or click to choose</span>
     <span class="hint">STEP, IGES, BREP, STL, 3MF, OBJ, PLY, OFF, GLB</span><input type="file" id="new" accept="{accept}"></label>
 </div>
 <button id="go" disabled>Compare</button>
+<label class="option"><input type="checkbox" id="technical"> Technical wording (faces, planes, offsets)</label>
 <div id="status"></div>
 <footer>theseus {version} · Runs entirely on this computer: files are compared locally and deleted afterwards;
 nothing is uploaded anywhere. Up to {max_mb} MB per comparison.</footer>
@@ -234,7 +241,8 @@ go.addEventListener("click", async () => {
   go.disabled = true;
   status.innerHTML = '<span class="spinner"></span>Comparing… (large or complex parts can take a minute)';
   try {
-    const response = await fetch("compare", { method: "POST", body: form });
+    const technical = document.getElementById("technical").checked ? "1" : "0";
+    const response = await fetch("compare?technical=" + technical, { method: "POST", body: form });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || response.statusText);
     const items = data.summary.concat(data.errors).map(s => "<li>" + escape(s) + "</li>").join("");

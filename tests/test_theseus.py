@@ -86,7 +86,8 @@ def test_diff_new_file():
     m = compute_metrics(load_model(fixture("cube20.step")))
     section = diff_one_file("part.step", None, m)
     assert "new file" in section
-    assert "8000.000" in section
+    assert "8,000 mm³" in section and "20 × 20 × 20 mm" in section
+    assert "8000.000" in diff_one_file("part.step", None, m, technical=True)
 
 
 def test_diff_deleted_file():
@@ -126,7 +127,8 @@ def test_below_threshold_volume_delta_is_noted_not_hidden():
     new = {"volume_mm3": 8000.0 + 1e-4, "bbox": (0, 0, 0, 20, 20, 20), "com": (10, 10, 10), "solid_count": 1}
     section = diff_one_file("part.step", old, new)
     assert "no significant change" in section
-    assert "below noise threshold" in section
+    assert "too small to matter" in section
+    assert "below noise threshold" in diff_one_file("part.step", old, new, technical=True)
 
 
 def test_custom_thresholds_change_sensitivity():
@@ -142,8 +144,8 @@ def test_custom_thresholds_change_sensitivity():
 
 
 def test_build_report_empty():
-    report = build_report({})
-    assert "No CAD file changes" in report
+    assert "No CAD files changed" in build_report({})
+    assert "No CAD file changes" in build_report({}, technical=True)
 
 
 @pytest.mark.parametrize(

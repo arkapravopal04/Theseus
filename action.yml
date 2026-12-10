@@ -1,5 +1,5 @@
 name: 'theseus'
-description: 'Precise CAD diffs on PRs: which face, hole or region changed and by how much, down to the micron'
+description: 'See what changed in CAD files on pull requests: which hole, slot or wall changed, and by how much'
 branding:
   icon: 'box'
   color: 'blue'
@@ -14,10 +14,10 @@ inputs:
     description: 'inline (default): before/after/difference images in the comment, hosted on a theseus-assets branch (needs `contents: write`). artifact: images only as a workflow artifact. off: text only.'
     default: 'inline'
   sensitivity:
-    description: 'How big a difference must be to be called a change rather than a micro-change: engineering (10 µm / 0.1%), fine (1 µm / 0.01%) or exact (anything above the detection limit). Differences above the detection limit are always listed.'
+    description: 'How big a difference has to be to count as a change; smaller ones are listed as tiny. engineering (0.01 mm or 0.1%), fine (0.001 mm or 0.01%) or exact (anything measurable).'
     default: 'engineering'
   units:
-    description: 'Length unit of formats that do not record one (STL, OBJ, PLY, OFF, BREP): mm, cm, m, in, ft, um. Default: mm'
+    description: 'Length unit of files that do not record one (STL, OBJ, PLY, OFF, BREP, a 3MF without a unit): mm, cm, m, in, ft, um. STEP and IGES always keep their own unit. Default: mm'
     default: ''
   python-version:
     description: 'Python version to run theseus with (3.11 or newer)'

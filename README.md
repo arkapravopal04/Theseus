@@ -1,24 +1,28 @@
 # theseus
 
-See exactly what changed in a CAD file — which face moved, which hole grew, by how many
-microns — without opening CAD software. `theseus` compares two versions of a STEP, IGES,
+See exactly what changed in a CAD file — which hole grew, which wall moved, and by how much,
+down to a thousandth of a millimetre — without opening CAD software. `theseus` compares two versions of a STEP, IGES,
 BREP, STL, 3MF, OBJ, PLY, OFF or GLB file geometrically, and reports every difference with
 its location and size, down to the precision the files themselves can represent. Drop two files
 into a browser window, run it from `git diff` on any git host, or let it comment on every pull
 request that touches a CAD file. Everything runs on your own machine or CI runner; your geometry
 is never sent to an outside service.
 
-| Before | After | Difference |
+| Before | After | What changed |
 |:-:|:-:|:-:|
 | ![Before](docs/example-before.png) | ![After](docs/example-after.png) | ![Difference](docs/example-diff.png) |
 
 ```
-bracket.step (changed)
-- Geometry: 3 differences (exact B-rep; detection limit: geometry kernel precision (0.1 nm)):
-  - ① through hole along Z Ø8.000 at (50.000, 25.000) → (50.500, 25.000) — axis moved 0.500 mm
-  - ② 2 vertices moved, added or removed — largest 0.500 mm at (54.500, 25.000, 10.000)
-  ...
+$ theseus compare bracket@v1.step bracket@v2.step
+bracket@v2.step: 1 change — hole moved 0.5 mm in +X: (50, 25) → (50.5, 25)
+
+$ theseus compare cage@v1.step cage@v2.step
+cage@v2.step: 1 change — slot got 3 mm narrower (46 → 43 mm) — volume +4.0%
 ```
+
+Results read the way you'd say them: "through hole at (50, 25) got wider: Ø8 → Ø10 mm",
+"part got 30 mm longer in X (200 → 230 mm)", "fillet radius 3 → 5 mm on the edge at (100, 50)".
+Add `--technical` for the face-level wording instead (`plane y = 23.000 → 21.500 — -1.500 mm`).
 
 That hole moved 0.5 mm without changing the part's volume or bounding box — a numbers-only
 diff would call it unchanged. A **1 µm** change is still unmissable, with a zoomed detail:
@@ -27,21 +31,35 @@ diff would call it unchanged. A **1 µm** change is still unmissable, with a zoo
 
 Every PR comment starts with a summary of what changed, then one expandable section per file:
 
-| File | Result | Largest difference | What changed |
-|---|---|---|---|
-| `bracket.step` | **changed** | 0.500 mm | through hole along Z Ø8.000 at (50.000, 25.000) → (50.500, 25.000) — axis moved 0.500 mm |
-| `mount.step` | moved | — | moved +5.000 mm X, shape unchanged |
-| `arm-left.step` | **mirrored** | — | mirror image about XY, opposite hand |
-| `plate.step` | micro-change | 1.0 µm | plane x = 200.0000 → 200.0010 — +1.0 µm |
-| `housing.step` | identical | — | identical (re-export) |
+| File | Result | What changed |
+|---|---|---|
+| `bracket.step` | **changed** | 1 change — hole moved 0.5 mm in +X: (50, 25) → (50.5, 25) |
+| `cage.step` | **changed** | 1 change — slot got 3 mm narrower (46 → 43 mm) — volume +4.0% |
+| `mount.step` | moved | part moved 5 mm in +X; shape unchanged |
+| `arm-left.step` | **mirrored** | mirror image through z = 0 (opposite hand); shape otherwise identical |
+| `plate.step` | tiny change | part got 0.001 mm longer in X (200 → 200.001 mm) (under 0.01 mm) |
+| `housing.step` | identical | identical (re-export) |
 
-Each file also gets a sheet of standard views (front, top, right, isometric) and an interactive
-3D viewer — rotate, switch between before / after / overlay / difference, slice with a section
-plane, measure, and click a finding to fly to it.
+When a file has several changes, the summary names the most important ones first (a hole before
+the part's overall size) and counts the rest: `2 changes — through hole at (50, 25) got wider:
+Ø8 → Ø10 mm; part got 30 mm longer in X (100 → 130 mm) — volume +30%`.
+
+On your own machine (`theseus compare`, `theseus diff`, `theseus app`) each file also gets an
+interactive 3D viewer — rotate, switch between before / after / overlay / difference, slice with
+a section plane, measure, and click a finding to fly to it; `theseus compare --views` and
+`theseus diff --views` add a sheet of standard views. In a PR comment the viewer is in the
+workflow run's download.
 
 ## Get started
 
-theseus works the way you already work. Install it once, then pick whichever fits:
+theseus works the way you already work. Install it once, then run:
+
+```bash
+theseus setup
+```
+
+It finds what you have (a git repo, GitHub, Claude, Cursor, VS Code, Windsurf), asks once for each,
+and sets it up; `theseus doctor` checks it all later. Or pick one by hand:
 
 | You have… | Run | You get |
 |---|---|---|
@@ -121,11 +139,22 @@ with its dimensions — instead of thousands of lines of STEP entity numbers or 
 differ". A 2 µm bigger hole is one changed line:
 
 ```diff
+ holes: 1
+-  through hole Ø8 at (50, 25)
++  through hole Ø8.002 at (50, 25)
  faces:
--  cylinder along Z Ø8.000000 at (50.000000, 25.000000)
-+  cylinder along Z Ø8.002000 at (50.000000, 25.000000)
-   plane x = 0.000000
+-  cylinder along Z Ø8 at (50, 25)
++  cylinder along Z Ø8.002 at (50, 25)
+   plane x = 0
 ```
+
+Using Git LFS for CAD files? It works with LFS: the files stay in LFS, and `setup git` puts its
+lines after the LFS ones in `.gitattributes` so git diff still shows them as text. If you
+`git lfs track` more CAD types later, run `theseus setup git` again; `theseus setup git --check`
+tells you whether the repo is wired up and working. A big file can take a few seconds the first
+time: git shows "theseus: reading part.step..." while it waits, and remembers the result after
+that (if git has a user.name/user.email). After upgrading theseus, run `theseus setup git` once
+more so git stops reusing results from the old version.
 
 Commit the `.gitattributes` file it writes so the rest of the team gets it too (each person runs
 `theseus setup git` once). For the full visual report on everything you've changed:
@@ -187,8 +216,8 @@ jobs:
 the old version of each file can't be read. (`setup github` adds `lfs: true` when the repo keeps
 CAD files in **Git LFS**, so theseus gets the real files.) The full report is also written to
 the workflow run's summary page. The first run installs theseus (a few minutes); later runs
-reuse a cached copy. The action also runs on `push` events (the report then goes to the run
-summary only).
+reuse a cached copy. The generated workflow runs on pull requests only; add a `push:` trigger
+yourself if you also want it on pushes (the report then goes to the run summary only).
 
 `contents: write` lets theseus put the report images on an orphan `theseus-assets` branch (one
 folder per PR, replaced on each push; your branches are never touched) so they show inline in
@@ -201,8 +230,8 @@ Optional inputs (`with:`):
 | Input | Default | |
 |---|---|---|
 | `images` | `inline` | `inline`: images in the comment (needs `contents: write`); `artifact`: only in the run's artifact; `off`: text only |
-| `sensitivity` | `engineering` | When a difference counts as *changed* rather than a *micro-change*: `engineering` (10 µm or 0.1%), `fine` (1 µm or 0.01%), `exact` (anything above the detection limit) |
-| `units` | `mm` | Length unit of formats that don't record one (STL, OBJ, PLY, OFF, BREP): `mm`, `cm`, `m`, `in`, `ft`, `um` |
+| `sensitivity` | `engineering` | How big a difference must be to count as a change (smaller ones are listed as tiny): `engineering` (0.01 mm or 0.1%), `fine` (0.001 mm or 0.01%), `exact` (anything measurable) |
+| `units` | `mm` | Length unit of files that don't record one (STL, OBJ, PLY, OFF, BREP, a 3MF without a unit): `mm`, `cm`, `m`, `in`, `ft`, `um`. STEP and IGES always keep their own unit; a 3MF or GLB keeps its stated unit unless the other version shows it's wrong by exactly that factor |
 | `timeout-seconds` | `600` | Time allowed for one file: loading, comparing and drawing. Past it you keep whatever finished: the text report if comparing did, otherwise a "skipped" line |
 | `max-file-mb` | `50` | Skip files larger than this |
 | `python-version` | `3.11` | 3.11 or newer |
@@ -213,18 +242,19 @@ An agent that edits CAD can ask theseus what it actually changed — and catch t
 mean to make. theseus runs as an [MCP](https://modelcontextprotocol.io) server on your own machine;
 the agent hands it file paths, and no geometry leaves your computer.
 
-**1. Install with the MCP extra:**
+**1. Connect it to your AI tools** (theseus installed as above; the MCP server comes with it):
 
 ```bash
-pipx install "theseus-cad[mcp]"
+theseus setup ai
 ```
 
-Already have theseus installed without it? Add it with `pipx inject theseus-cad "mcp>=2.0"`
-(or `python -m pip install "theseus-cad[mcp]"` if you used pip). If `theseus mcp` still says the
-`mcp` package is missing, run `pipx uninstall theseus-cad` and install again: `pipx install --force`
-can leave the old environment in place.
+This finds Claude Desktop, Claude Code, Cursor, VS Code and Windsurf, adds theseus to each one's
+config (other servers stay as they are, and a `.bak-theseus` backup is kept), and runs a self-test.
+Restart the tool afterwards. In VS Code you can also click
+[Add theseus to VS Code](https://vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522theseus%2522%252C%2522type%2522%253A%2522stdio%2522%252C%2522command%2522%253A%2522theseus%2522%252C%2522args%2522%253A%255B%2522mcp%2522%255D%257D).
 
-**2. Connect it to your agent**, then restart the agent so it picks the server up:
+**2. Or by hand**, then restart the agent so it picks the server up (`theseus mcp --check` prints
+these lines with the full path filled in):
 
 - **Claude Code (terminal):**
 
@@ -279,21 +309,25 @@ result with what it meant to change. In testing, that's how an agent caught its 
 | `theseus app` | drag-and-drop page in your browser (`--port N`, `--no-open`) |
 | `theseus compare OLD NEW` | compare two files, open the report (`--out DIR`, `--no-open`, `--no-images`) |
 | `theseus diff [BASE] [HEAD]` | every CAD file changed in this git repo; defaults: where this branch forked from main/master → the files on disk now |
+| `theseus setup` | find git, GitHub and AI tools and set each one up after asking (`--yes` to skip the questions) |
 | `theseus setup git` | make `git diff` show CAD files as text (re-run safely any time) |
+| `theseus setup ai` | add theseus to Claude, Cursor, VS Code and Windsurf |
+| `theseus doctor` | check git, GitHub and AI tool setup, with the fix for each problem (= `theseus setup --check`) |
 | `theseus setup github` | write the pull-request workflow (`--force` replaces an existing one) |
 | `theseus mcp` | run an MCP server over stdio for AI agents (`--timeout S`, `--no-prewarm`) |
 | `theseus textconv FILE` | print a CAD file as text — what `git diff` uses |
 | `theseus [OLD] NEW --out report.md` | the original interface: a markdown report (`--images DIR`, `--png`, `--glb`) |
 | `theseus --version` | |
 
-`compare`, `diff`, `app` and the markdown report also take `--units in` (the unit of unitless
-formats like STL) and `--sensitivity fine|exact` (what counts as a change rather than a
-micro-change). The markdown report's `--glb` exports a `.glb` mesh — commit it to GitHub for a
+`compare`, `diff`, `app` and the markdown report also take `--units in` (the unit of files that
+don't store one, like STL or a 3MF without a unit; STEP and IGES always keep their own, and a
+3MF or GLB keeps its stated unit unless the other file shows it's wrong by exactly that factor)
+and `--sensitivity fine|exact` (what counts as a change rather than a tiny change). The markdown report's `--glb` exports a `.glb` mesh — commit it to GitHub for a
 free rotate/zoom viewer. Commands exit with status 2 if a file can't be read or written.
 
 ## Beta
 
-theseus 1.3 is a beta. What's solid: reading every listed format, the precise geometric diff
+theseus 1.4 is a beta. What's solid: reading every listed format, the precise geometric diff
 and its detection limits, the images, moved-part detection, the 3D viewer, and the local
 commands, all covered by an automated test suite. What still needs real-world mileage:
 
@@ -325,7 +359,8 @@ threshold (10 µm / 0.1% by default) only decides whether a real difference is h
 | mesh ↔ mesh, different triangulation | distance from each side's vertices to the other's surface, both ways | float precision on flat areas; on curves, each triangle's own chord error |
 | STEP ↔ STL (or any B-rep ↔ mesh) | as above, measured exactly against the B-rep's true surfaces | as above |
 
-Measured by the test suite (`tests/test_precision.py`), all detected and located:
+Measured by the test suite (`tests/test_precision.py`), all detected and located (shown here in the
+`--technical` wording):
 
 | Change | Found as |
 |---|---|
@@ -345,7 +380,7 @@ Measured by the test suite (`tests/test_precision.py`), all detected and located
 | IGES | `.iges` `.igs` | exact (B-rep) | from the file, converted to mm |
 | OpenCascade BREP | `.brep` `.brp` | exact (B-rep) | none recorded — assumed mm, or `--units` |
 | STL | `.stl` (ASCII or binary) | triangle mesh | none recorded — assumed mm, or `--units` |
-| 3MF | `.3mf` | triangle mesh | from the file, converted to mm |
+| 3MF | `.3mf` | triangle mesh | from the file, converted to mm (none stated: assumed mm, or `--units`) |
 | glTF binary | `.glb` | triangle mesh | metres (per the glTF spec), converted to mm |
 | OBJ, PLY, OFF | `.obj` `.ply` `.off` | triangle mesh | none recorded — assumed mm, or `--units` |
 
@@ -353,7 +388,10 @@ Formats are recognised by content, not just extension: `PART.STEP`, a STEP file 
 `part.step.bak`, and binary STLs whose header starts with "solid" all load correctly, and a
 compiled `.obj` object file in the same repo is ignored rather than reported as a broken model.
 Every report says where its units came from ("file units: inch, converted to mm" or "unitless
-format, assumed mm").
+format, assumed mm"). When the two versions are exactly 25.4x or 1000x apart on every axis, theseus
+says they look like different units, compares them rescaled, and leads with that instead of
+listing every size as changed. `--units` then fixes a file with no unit (or a 3MF/GLB whose stated
+unit the other file shows is wrong); for a STEP or IGES file, re-export it in the right unit.
 
 ## How it works
 

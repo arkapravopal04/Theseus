@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,8 @@ name = "theseus-cad"  # the command is `theseus`; "theseus" on PyPI is an unrela
 dynamic = ["version"]
 description = "See exactly what changed between two versions of a CAD file (STEP, IGES, STL, 3MF, ...) — which face, which hole, by how many microns — without CAD software."
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"  # the OpenCascade wheels (cadquery-ocp) start at 3.11
 keywords = ["cad", "step", "stl", "diff", "git", "mechanical engineering", "opencascade", "code review"]
 classifiers = [
@@ -15,7 +16,6 @@ classifiers = [
     "Intended Audience :: Manufacturing",
     "Intended Audience :: Science/Research",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: Microsoft :: Windows",
     "Operating System :: MacOS",
     "Operating System :: POSIX :: Linux",
@@ -31,6 +31,7 @@ dependencies = [
     "cadquery-ocp==8.0.1.0.0",
     "numpy",
     "trimesh",
+    "charset-normalizer",  # trimesh needs it to read mesh files that aren't UTF-8 text
     "matplotlib",
     "scipy",
     "networkx",
@@ -38,10 +39,11 @@ dependencies = [
     "rtree",
     "manifold3d",
     "vtk",
+    "mcp>=2.0",
 ]
 
 [project.optional-dependencies]
-mcp = ["mcp>=2.0"]
+mcp = []  # kept so `pip install "theseus-cad[mcp]"` still works; mcp is now a normal dependency
 
 [project.urls]
 Homepage = "https://github.com/arkapravopal04/theseus"

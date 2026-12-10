@@ -19,6 +19,9 @@ from dataclasses import asdict, dataclass, field
 from theseus.model import Model
 
 MAX_FINDINGS = 200  # kept in the result; the report shows fewer
+# A whole part lined up differently by less than this is floating-point noise from re-exporting
+# (a model re-centred by 1 nm), not a move anybody made: the shape is reported identical.
+RIGID_NOISE_MM = 1e-5
 
 
 @dataclass
@@ -29,9 +32,27 @@ class Finding:
     # "surface" (a face's own geometry changed), "added"/"removed" (a face appeared/went),
     # "region" (a mesh area that deviates), or a summary: "retrim", "vertices".
     kind: str = "surface"
+    # Plain language (the default wording on every surface): "slot got 3 mm narrower (46 → 43 mm)".
+    # `what` above stays the technical wording (--technical / technical=True).
+    plain: str = ""
+    # What the change is to, in an engineer's words: hole | slot | size | boss | pocket | fillet |
+    # chamfer | wall | step | face | region | vertices | None.
+    feature: str | None = None
+    # A consequence of another finding (corners dragged along, neighbouring faces re-trimmed): never a
+    # change in its own right, never the headline, never graded "changed".
+    side_effect: bool = False
 
 
 SUMMARY_KINDS = ("vertices", "retrim")
+
+
+def is_side_effect(f: dict) -> bool:
+    return bool(f.get("side_effect"))
+
+
+def plain_text(f: dict) -> str:
+    """A finding's plain wording (its technical one when it has none)."""
+    return f.get("plain") or f["what"]
 
 
 def report_order(findings: list[dict]) -> list[dict]:
@@ -39,7 +60,8 @@ def report_order(findings: list[dict]) -> list[dict]:
     first, largest first; then the summaries (vertex counts, re-trimmed faces). A resized hole
     is what a reviewer needs to read first, even when the corner vertices it drags along moved
     further."""
-    return sorted(findings, key=lambda f: (f.get("kind") in SUMMARY_KINDS, -f["magnitude_mm"]))
+    return sorted(findings, key=lambda f: (f.get("kind") in SUMMARY_KINDS or bool(f.get("side_effect")),
+                                           -f["magnitude_mm"]))
 
 
 @dataclass
@@ -69,6 +91,30 @@ def _sha256(path: str) -> str:
     return h.hexdigest()
 
 
+def _rigid_noise(old: Model, new: Model, result: PreciseDiff) -> bool:
+    """Whether every difference is the whole part shifted (or turned) rigidly by less than
+    RIGID_NOISE_MM. A local edit that small still counts: only a rigid offset of everything is noise."""
+    import numpy as np
+    from scipy.spatial import cKDTree
+
+    from theseus.diff.brep import KERNEL_PRECISION_MM, _vertices
+    from theseus.diff.motion import _kabsch
+
+    if any(n.startswith("topology") for n in result.notes):
+        return False
+    if max((f.magnitude_mm for f in result.findings), default=0.0) > RIGID_NOISE_MM:
+        return False
+    src, dst = _vertices(old.shape)[0], _vertices(new.shape)[0]
+    if len(src) != len(dst) or len(src) < 3:
+        return False
+    dist, idx = cKDTree(dst).query(src)
+    if float(dist.max()) > RIGID_NOISE_MM or len(set(idx.tolist())) != len(idx):
+        return False
+    rot, t = _kabsch(src, dst[idx])
+    residual = float(np.linalg.norm(src @ rot.T + t - dst[idx], axis=1).max())
+    return residual <= 2 * max(result.floor_mm, KERNEL_PRECISION_MM)
+
+
 def precise_diff(old: Model, new: Model, coarse: bool = False) -> PreciseDiff:
     """coarse: a quick first look at two B-reps, not fit to report (see compare_breps)."""
     if _sha256(old.path) == _sha256(new.path):
@@ -78,6 +124,11 @@ def precise_diff(old: Model, new: Model, coarse: bool = False) -> PreciseDiff:
         from theseus.diff.brep import compare_breps
 
         result = compare_breps(old, new, coarse=coarse)
+        if not result.identical and _rigid_noise(old, new, result):
+            shift = result.max_deviation_mm
+            result = PreciseDiff(result.method, result.floor_mm, result.floor_note, True, notes=[
+                f"the whole part sits up to {shift * 1e6:.3g} nm away from where it was: floating-point noise "
+                f"from re-exporting, not a move (anything under {RIGID_NOISE_MM * 1e6:.0f} nm is)"])
     else:
         from theseus.diff.surface import compare_surfaces
 

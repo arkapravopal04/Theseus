@@ -96,11 +96,13 @@ def test_end_to_end_report(repo, capsys, monkeypatch):
     out = run_action(capsys)
 
     assert out.startswith(REPORT_MARKER)
-    assert "<code>NEWNAME.STEP</code> (renamed from <code>OLDNAME.STEP</code>) — identical (byte-for-byte)" in out
+    assert "<code>NEWNAME.STEP</code> (renamed from <code>OLDNAME.STEP</code>) — identical" in out
+    assert "the files are the same" in out
     assert "<code>gone.stl</code> (deleted)" in out
-    assert "<code>part.step</code> (changed)" in out and "Volume: 8000.000 → 7340.362" in out
-    skipped = out.split("### Skipped", 1)[1]
-    assert "broken.step (new version): failed to parse broken.step" in skipped
+    assert "<code>part.step</code> (changed)" in out and "Volume: -8.2% (8,000 → 7,340 mm³" in out
+    assert "| File | Result | What changed |" in out and "Largest difference" not in out
+    skipped = out.split("### Couldn't compare", 1)[1]
+    assert "broken.step (new version) looks incomplete or damaged" in skipped
     assert "big.step is stored in Git LFS" in skipped
     assert "build.obj" not in out  # a non-CAD file with a CAD extension is ignored, not "skipped"
     assert "/tmp" not in out  # errors name the repo file, not the temp copy
@@ -116,7 +118,7 @@ def test_unreadable_new_version_is_skipped_not_reported_deleted(repo, capsys, mo
     monkeypatch.setenv("BASE_SHA", base)
     out = run_action(capsys)
     assert "(deleted)" not in out
-    assert "part.step (new version): failed to parse" in out
+    assert "part.step (new version) looks incomplete or damaged" in out
 
 
 def test_report_layout(repo, capsys, monkeypatch):
@@ -131,7 +133,7 @@ def test_report_layout(repo, capsys, monkeypatch):
     table = out.split("<details", 1)[0]
     # The summary lists what needs attention first: the changed file before the new one.
     assert table.index("`b.step`") < table.index("`c.stl`")
-    assert "| `b.step` | **changed** |" in table and "| `c.stl` | new |" in table
+    assert "| `b.step` | **changed** |" in table and "| `c.stl` | new file | 20 × 20 × 20 mm" in table
     assert "<details open>\n<summary><code>b.step</code> (changed)</summary>" in out
 
 
@@ -145,8 +147,9 @@ def test_images_go_to_the_artifact_without_a_pr(repo, capsys, monkeypatch, tmp_p
     monkeypatch.setenv("THESEUS_IMAGE_DIR", str(tmp_path / "images"))
     out = run_action(capsys)
     rendered = sorted(os.listdir(tmp_path / "images" / "part.step"))
-    assert rendered == ["after.png", "before.png", "diff.png", "viewer.html", "views.png"]
-    assert "`theseus-images` artifact" in out
+    # The standard-views sheet is the slowest picture and is off unless asked for.
+    assert rendered == ["after.png", "before.png", "diff.png", "viewer.html"]
+    assert "`theseus-images` download" in out
 
 
 def test_diff_uses_merge_base(repo, capsys, monkeypatch):
@@ -298,7 +301,7 @@ def test_failing_render_still_reports_the_file(repo, capsys, monkeypatch, tmp_pa
     monkeypatch.setattr(ci, "analyze_isolated", lambda *a, **k: _in_process(*a, **k))
     out = run_action(capsys)
     assert "<code>part.step</code> (changed)" in out
-    assert "part.step: images unavailable (RuntimeError: no GL context) — text report only" in out
+    assert "part.step: couldn't draw the pictures (RuntimeError: no GL context); the written report is complete." in out
 
 
 def _in_process(old_path, new_path, timeout, units, image_dir, title):
@@ -350,7 +353,7 @@ def test_long_report_is_trimmed_to_fit_a_comment():
     comment = ci.fit_comment(results, {}, [], "https://github.com/o/r/actions/runs/1")
     assert len(comment) <= ci.COMMENT_BUDGET
     assert comment.startswith(REPORT_MARKER)
-    assert re.search(r"and \d+ more file\(s\)", comment)
+    assert re.search(r"and \d+ more files — full report", comment)
     assert "actions/runs/1" in comment
 
 

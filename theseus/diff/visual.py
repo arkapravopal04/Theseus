@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from matplotlib.colors import LinearSegmentedColormap
 
+from theseus._cut import brep_cut as _brep_cut  # noqa: F401 — kept importable from here
 from theseus.fmt import fmt_len
 from theseus.model import Model, part_of
 from theseus.render.scene import (
@@ -88,60 +89,118 @@ def union_bounds(*models: Model | None) -> tuple[np.ndarray, np.ndarray]:
 # --- booleans --------------------------------------------------------------------------
 
 
-def _brep_cut(a, b, fuzzy: float):
-    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
-    from OCP.OCP.collections import List_TopoDS_Shape
+class _Cuts:
+    """B-rep material booleans (a - b, b - a) running in a child process (theseus._boolean_worker),
+    where a kernel crash or hang costs only the material picture. The inputs are written here, in
+    the calling thread; only the wait for the child runs in a background thread, so the caller
+    can go on with other work (rendering the before/after pictures) while the child cuts."""
 
-    args, tools = List_TopoDS_Shape(), List_TopoDS_Shape()
-    args.Append(a)
-    tools.Append(b)
-    op = BRepAlgoAPI_Cut()
-    op.SetArguments(args)
-    op.SetTools(tools)
-    op.SetFuzzyValue(fuzzy)
-    op.SetRunParallel(True)
-    op.Build()
-    if not op.IsDone():
-        raise RuntimeError("boolean operation failed")
-    return op.Shape()
+    def __init__(self, a, b, fuzzy: float) -> None:
+        import os
+        import sys
+        import tempfile
+        import threading
+
+        from OCP.BRepTools import BRepTools
+
+        import theseus
+        from theseus.isolate import run_with_timeout
+
+        env = dict(os.environ)
+        package_parent = os.path.dirname(os.path.dirname(os.path.abspath(theseus.__file__)))
+        env["PYTHONPATH"] = os.pathsep.join(p for p in (package_parent, env.get("PYTHONPATH")) if p)
+        self._tmp = tempfile.TemporaryDirectory()
+        a_path, b_path, self._a_b, self._b_a = (os.path.join(self._tmp.name, f"{name}.brep")
+                                                for name in ("a", "b", "a_b", "b_a"))
+        BRepTools.Write_s(a, a_path)
+        BRepTools.Write_s(b, b_path)
+        cmd = [sys.executable, "-m", "theseus._boolean_worker", a_path, b_path, self._a_b, self._b_a, repr(fuzzy)]
+        self._outcome: list = []
+
+        def run() -> None:
+            try:
+                self._outcome.append(run_with_timeout(cmd, BOOLEAN_TIMEOUT_S, env))
+            except BaseException as e:  # noqa: BLE001 — handed to result()
+                self._outcome.append(e)
+
+        self._thread = threading.Thread(target=run, daemon=True)
+        self._thread.start()
+
+    def result(self) -> tuple[object, object]:
+        import subprocess
+
+        from OCP.BRep import BRep_Builder
+        from OCP.BRepTools import BRepTools
+        from OCP.TopoDS import TopoDS_Shape
+
+        try:
+            self._thread.join()
+            outcome = self._outcome[0] if self._outcome else RuntimeError("the boolean child process didn't run")
+            if isinstance(outcome, subprocess.TimeoutExpired):
+                raise RuntimeError(f"took over {BOOLEAN_TIMEOUT_S} s") from None
+            if isinstance(outcome, BaseException):
+                raise outcome
+            if outcome.returncode != 0:
+                raise RuntimeError("the geometry kernel could not cut these shapes")
+            results = []
+            for path in (self._a_b, self._b_a):
+                shape = TopoDS_Shape()
+                if not BRepTools.Read_s(shape, path, BRep_Builder()):
+                    raise RuntimeError("boolean result could not be read")
+                results.append(shape)
+            return results[0], results[1]
+        finally:
+            self.close()
+
+    def close(self) -> None:
+        self._thread.join()
+        self._tmp.cleanup()
 
 
 def _brep_cuts_isolated(a, b, fuzzy: float) -> tuple[object, object]:
     """(a - b, b - a), cut in a child process: a crash or hang there raises here, and costs only
     the material picture (see theseus._boolean_worker)."""
-    import os
-    import subprocess
-    import sys
-    import tempfile
+    return _Cuts(a, b, fuzzy).result()
 
-    from OCP.BRep import BRep_Builder
-    from OCP.BRepTools import BRepTools
-    from OCP.TopoDS import TopoDS_Shape
 
-    import theseus
-    from theseus.isolate import run_with_timeout
+# Booleans started early by start_booleans(), waiting to be picked up by diff_visual().
+_pending: list[tuple[Model, Model, _Cuts]] = []
 
-    env = dict(os.environ)
-    package_parent = os.path.dirname(os.path.dirname(os.path.abspath(theseus.__file__)))
-    env["PYTHONPATH"] = os.pathsep.join(p for p in (package_parent, env.get("PYTHONPATH")) if p)
-    with tempfile.TemporaryDirectory() as tmp:
-        a_path, b_path, a_b, b_a = (os.path.join(tmp, f"{name}.brep") for name in ("a", "b", "a_b", "b_a"))
-        BRepTools.Write_s(a, a_path)
-        BRepTools.Write_s(b, b_path)
-        try:
-            proc = run_with_timeout([sys.executable, "-m", "theseus._boolean_worker", a_path, b_path, a_b, b_a, repr(fuzzy)],
-                                    BOOLEAN_TIMEOUT_S, env)
-        except subprocess.TimeoutExpired:
-            raise RuntimeError(f"took over {BOOLEAN_TIMEOUT_S} s") from None
-        if proc.returncode != 0:
-            raise RuntimeError("the geometry kernel could not cut these shapes")
-        results = []
-        for path in (a_b, b_a):
-            shape = TopoDS_Shape()
-            if not BRepTools.Read_s(shape, path, BRep_Builder()):
-                raise RuntimeError("boolean result could not be read")
-            results.append(shape)
-    return results[0], results[1]
+
+def _wants_booleans(old: Model, new: Model, precise: dict | None, size: float) -> bool:
+    if precise and precise["identical"]:
+        return False
+    max_dev = precise["max_deviation_mm"] if precise else None
+    return max_dev is None or max_dev >= MICRO_FRACTION * size
+
+
+def start_booleans(old: Model | None, new: Model | None, precise: dict | None) -> None:
+    """Start the material booleans diff_visual(old, new, precise) will need, in the background,
+    so the child process (its start-up, the kernel import and the cut: ~2 s) overlaps whatever the
+    caller does next, such as drawing the before and after pictures. Does nothing when the picture
+    won't use B-rep booleans; diff_visual works the same whether or not this was called."""
+    if old is None or new is None or not (old.kind == new.kind == "brep"):
+        return
+    lo, hi = union_bounds(old, new)
+    size = float(np.linalg.norm(hi - lo))
+    if not _wants_booleans(old, new, precise, size) or any(o is old and n is new for o, n, _ in _pending):
+        return
+    try:
+        _pending.append((old, new, _Cuts(part_of(old.shape), part_of(new.shape), _fuzzy(size))))
+    except Exception:  # noqa: BLE001 — diff_visual will try again, and fall back if it must
+        pass
+
+
+def _take_pending(old: Model, new: Model) -> _Cuts | None:
+    for k, (o, n, cuts) in enumerate(_pending):
+        if o is old and n is new:
+            del _pending[k]
+            return cuts
+    return None
+
+
+def _fuzzy(scale: float) -> float:
+    return max(scale * 1e-6, 1e-6)
 
 
 def _solid_pieces(shape, min_thickness: float) -> tuple[object, float]:
@@ -173,9 +232,10 @@ def _solid_pieces(shape, min_thickness: float) -> tuple[object, float]:
     return compound, total
 
 
-def _brep_booleans(old: Model, new: Model, scale: float) -> tuple[list[Layer], float, float]:
-    fuzzy = max(scale * 1e-6, 1e-6)
-    removed_shape, added_shape = _brep_cuts_isolated(part_of(old.shape), part_of(new.shape), fuzzy)
+def _brep_booleans(old: Model, new: Model, scale: float, cuts: _Cuts | None = None) -> tuple[list[Layer], float, float]:
+    fuzzy = _fuzzy(scale)
+    removed_shape, added_shape = (cuts.result() if cuts is not None
+                                  else _brep_cuts_isolated(part_of(old.shape), part_of(new.shape), fuzzy))
     added, added_vol = _solid_pieces(added_shape, 4 * fuzzy)
     removed, removed_vol = _solid_pieces(removed_shape, 4 * fuzzy)
     layers = []
@@ -244,31 +304,35 @@ def diff_visual(old: Model, new: Model, precise: dict | None) -> DiffVisual:
     deflection = default_deflection(lo, hi)
     floor = precise["floor_mm"] if precise else 0.0
 
-    if precise and precise["identical"]:
-        return DiffVisual([model_layer(new, deflection)], "identical",
-                          notes=["identical within the detection limit — nothing to highlight"])
+    cuts = _take_pending(old, new)  # started early by start_booleans(), if the caller did
+    try:
+        if precise and precise["identical"]:
+            return DiffVisual([model_layer(new, deflection)], "identical",
+                              notes=["identical within the detection limit — nothing to highlight"])
 
-    max_dev = precise["max_deviation_mm"] if precise else None
-    notes = []
-    if max_dev is None or max_dev >= MICRO_FRACTION * size:
-        try:
-            if old.kind == new.kind == "brep":
-                layers, added, removed = _brep_booleans(old, new, size)
-            elif old.kind == new.kind == "mesh" and old.mesh.is_watertight and new.mesh.is_watertight:
-                layers, added, removed = _mesh_booleans(old, new)
-            else:
-                raise RuntimeError("mixed B-rep/mesh or open mesh")
-            if layers:
-                return DiffVisual(
-                    [_ghost(new, deflection), *layers], "boolean",
-                    legend=[(ADDED, f"added ({added:.3f} mm³)"), (REMOVED, f"removed ({removed:.3f} mm³)")],
-                    added_mm3=added, removed_mm3=removed,
-                )
-            notes.append("no material added or removed beyond the boolean tolerance — showing deviation instead")
-        except Exception as e:  # noqa: BLE001 — fall back to the deviation map, never lose the image
-            notes.append(f"material comparison unavailable ({e}) — showing deviation instead")
+        notes = []
+        if _wants_booleans(old, new, precise, size):
+            try:
+                if old.kind == new.kind == "brep":
+                    layers, added, removed = _brep_booleans(old, new, size, cuts)
+                elif old.kind == new.kind == "mesh" and old.mesh.is_watertight and new.mesh.is_watertight:
+                    layers, added, removed = _mesh_booleans(old, new)
+                else:
+                    raise RuntimeError("mixed B-rep/mesh or open mesh")
+                if layers:
+                    return DiffVisual(
+                        [_ghost(new, deflection), *layers], "boolean",
+                        legend=[(ADDED, f"added ({added:.3f} mm³)"), (REMOVED, f"removed ({removed:.3f} mm³)")],
+                        added_mm3=added, removed_mm3=removed,
+                    )
+                notes.append("no material added or removed beyond the boolean tolerance — showing deviation instead")
+            except Exception as e:  # noqa: BLE001 — fall back to the deviation map, never lose the image
+                notes.append(f"material comparison unavailable ({e}) — showing deviation instead")
 
-    layers, bar, span = _deviation_layers(old, new, size, floor)
-    return DiffVisual(layers, "deviation", scale_bar=bar,
-                      legend=[(ADDED, "outward (added)"), (REMOVED, "inward (removed)")], notes=notes,
-                      detail=_detail(precise, size))
+        layers, bar, span = _deviation_layers(old, new, size, floor)
+        return DiffVisual(layers, "deviation", scale_bar=bar,
+                          legend=[(ADDED, "outward (added)"), (REMOVED, "inward (removed)")], notes=notes,
+                          detail=_detail(precise, size))
+    finally:
+        if cuts is not None:
+            cuts.close()  # a pending cut that went unused: wait for it and clean up

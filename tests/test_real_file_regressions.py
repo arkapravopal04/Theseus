@@ -113,7 +113,14 @@ def test_mirrored_spline_part_has_no_invented_differences(tmp_path):
 def test_a_tiny_edit_on_a_mirrored_part_stays_a_mirror_verdict(tmp_path):
     r = analyze(tmp_path, spindle(), mirrored(spindle(bore=3.002)))
     section = file_section("p", r["old"], r["new"], precise=r["precise"])
-    assert section.status == "mirrored" and "opposite hand" in section.suffix
+    assert section.status == "mirrored" and section.suffix == " — mirrored"
+    # The plain report still says which mirror, in the headline and in the body.
+    assert "mirror image through z = 0 (opposite hand)" in section.headline
+    body = "\n".join(section.lines)
+    assert "mirror image through z = 0 (opposite hand)" in body
+    assert "got wider: Ø6 → Ø6.004 mm" in body
+    technical = file_section("p", r["old"], r["new"], precise=r["precise"], technical=True)
+    assert technical.status == "mirrored" and "opposite hand" in technical.suffix
 
 
 def test_round_faces_at_right_angles_are_not_one_face_changed(tmp_path):
@@ -377,7 +384,7 @@ def test_markdown_command_draws_the_lined_up_version_and_a_short_title(tmp_path,
 
     seen = {}
 
-    def fake(old, new, precise, out_dir, title=""):
+    def fake(old, new, precise, out_dir, title="", views_sheet=True, **kw):
         seen.update(old=old, new=new, title=title)
         return {}
 

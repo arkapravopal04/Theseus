@@ -24,7 +24,7 @@ from OCP.TopoDS import TopoDS
 from scipy.spatial import cKDTree
 from scipy.spatial.distance import cdist
 
-from theseus.diff import PreciseDiff
+from theseus.diff import SUMMARY_KINDS, PreciseDiff
 from theseus.diff.brep import (
     KERNEL_PRECISION_MM,
     Face,
@@ -34,7 +34,7 @@ from theseus.diff.brep import (
     compare_breps,
     detection_limit,
 )
-from theseus.diff.motion import _kabsch, _rotation_axis_angle, _transformed, mirror_description
+from theseus.diff.motion import _kabsch, _rotation_axis_angle, _transformed, mirror_description, rigid_motion
 from theseus.model import Model
 
 MAX_VERTICES = 3000  # the search compares all pairs of vertices; bigger parts aren't aligned
@@ -59,15 +59,16 @@ class Alignment:
     vertex_share: float  # of the old version's vertices that land on a new vertex
     surface_share: float  # of the old version's analytic area that lands on an identical surface
     residual_mm: float  # how far off the worst of those vertices still is
+    # A symmetric part fits as well turned as where it sits: the turn is only worth reporting if it
+    # explains the edit more simply (see compare_aligned).
+    ambiguous: bool = False
 
     def to_dict(self) -> dict:
         d = {"vertex_share": self.vertex_share, "surface_share": self.surface_share, "residual_mm": self.residual_mm}
         if self.mirrored:
-            d["mirror"] = mirror_description(self.rot, self.t)
+            d.update(kind="mirror", mirror=mirror_description(self.rot, self.t))
         else:
-            axis, angle = _rotation_axis_angle(self.rot)
-            d.update(translation=[float(v) for v in self.t], rotation_deg=float(angle) if abs(angle) > 1e-9 else 0.0,
-                     axis=[float(v) for v in axis])
+            d.update(rigid_motion(self.rot, self.t))  # kind, translation, rotation_deg, axis, center
         return d
 
 
@@ -138,17 +139,41 @@ def _share_untouched(old: list[Face], new: list[Face], tol: float, rot: np.ndarr
     return untouched / total if total else 0.0
 
 
+_ALL_TRIPLES_UP_TO = 24  # vertices: below this every non-degenerate triple is tried
+_RANDOM_TRIPLES = 80
+
+
 def _anchor_triples(points: np.ndarray, rng: np.random.Generator) -> list[np.ndarray]:
-    """Well-spread triples of points: the larger the triangle, the better it pins a transform."""
-    triples = []
+    """Triples of points to pin a transform with. Well-spread ones first (the larger the
+    triangle, the better it pins a transform), interleaved with unbiased ones: the largest
+    triangles always use corners at the ends of the part, and when an end moved (rotated AND
+    lengthened) none of them fits; triples among the untouched vertices do."""
+    big = []
     for _ in range(_ANCHOR_TRIPLES):
         tries = rng.integers(0, len(points), size=(24, 3))
         a, b, c = points[tries[:, 0]], points[tries[:, 1]], points[tries[:, 2]]
         areas = np.linalg.norm(np.cross(b - a, c - a), axis=1)
         best = int(np.argmax(areas))
         if areas[best] > 1e-9:
-            triples.append(tries[best])
-    return triples
+            big.append(tries[best])
+    n = len(points)
+    if n < 3:
+        return big
+    if n <= _ALL_TRIPLES_UP_TO:
+        from itertools import combinations
+
+        candidates = np.array(list(combinations(range(n), 3)))
+        candidates = candidates[rng.permutation(len(candidates))]
+    else:
+        candidates = np.sort(rng.integers(0, n, size=(_RANDOM_TRIPLES * 4, 3)), axis=1)
+    a, b, c = points[candidates[:, 0]], points[candidates[:, 1]], points[candidates[:, 2]]
+    size = float(np.ptp(points, axis=0).max()) or 1.0
+    keep = np.linalg.norm(np.cross(b - a, c - a), axis=1) > 1e-6 * size * size
+    unbiased = list(candidates[keep][:_RANDOM_TRIPLES if n > _ALL_TRIPLES_UP_TO else None])
+    out = []
+    for k in range(max(len(big), len(unbiased))):
+        out += [t[k] for t in (big, unbiased) if k < len(t)]
+    return out
 
 
 def _fits(src: np.ndarray, dst: np.ndarray, tol: float, rng: np.random.Generator):
@@ -203,6 +228,9 @@ def find_alignment(old: Model, new: Model, tol: float | None = None) -> Alignmen
     old_groups, new_groups = _surface_groups(old_faces), _surface_groups(new_faces)
     size = float(np.ptp(np.vstack([src, dst]), axis=0).max()) or 1.0
 
+    # Among equally good turns of a symmetric part, the one about its thinnest direction: a plate is
+    # turned on the table far more often than it's flipped over.
+    thin = np.eye(3)[int(np.argmin(np.ptp(src, axis=0)))]
     best, best_key, seen = None, None, []
     for _, mirrored, rot, t in scored:
         if any(m == mirrored and np.allclose(r, rot, atol=1e-6) and np.allclose(s, t, atol=tol) for m, r, s in seen):
@@ -217,13 +245,17 @@ def find_alignment(old: Model, new: Model, tol: float | None = None) -> Alignmen
         # Refit to every vertex that agrees: three points fix a transform, all of them fix it best.
         rot, t = _kabsch(src[inliers], dst[idx[inliers]], mirrored)
         moved = src @ rot.T + t
+        if not mirrored and float(np.linalg.norm(moved - src, axis=1).max()) <= _MIN_MOVE_PER_TOL * tol:
+            continue  # the part as it sits: that's the bar to beat, not an alignment
         dist = tree.query(moved)[0]
         inliers = dist < tol
         vertex_share = float(inliers.mean())
         surface_share = _surface_share(old_groups, new_groups, rot, t, tol, size)
         angle = abs(_rotation_axis_angle(-rot if mirrored else rot)[1])
         turn = 180 - angle if mirrored else angle
-        key = (-round(vertex_share + surface_share, 3), mirrored, round(turn, 6))
+        axis = _rotation_axis_angle(-rot if mirrored else rot)[0]
+        key = (-round(vertex_share + surface_share, 3), mirrored, round(turn, 6),
+               -round(abs(float(np.dot(axis, thin))), 6) if angle > 1e-6 else 0.0)
         if best_key is None or key < best_key:
             best_key = key
             best = Alignment(rot, t, mirrored, vertex_share, surface_share,
@@ -237,12 +269,16 @@ def find_alignment(old: Model, new: Model, tol: float | None = None) -> Alignmen
     # share in place is no argument against a transform that fits almost everything, and clearly better.
     clear_fit = best.vertex_share >= _CLEAR_FIT_SHARE and best.vertex_share - in_place >= _CLEAR_FIT_MARGIN
     if in_place > best.vertex_share / 2 and not clear_fit:
-        return None
+        # Exactly as good turned as in place (a symmetric plate turned 180° and then edited): a tie,
+        # which compare_aligned settles by which reading needs fewer changes. Anything less is no fit.
+        if best.mirrored or abs(in_place - best.vertex_share) > 1e-9:
+            return None
+        best.ambiguous = True
     # Faces still exactly where they were suggest the part didn't move and the rest moved relative
     # to them: all the holes shifting isn't the plate moving the other way. Unless the transform
     # leaves clearly more intact: a part mirrored about its own base keeps that base in place.
     stayed = _share_untouched(old_faces, new_faces, tol)
-    needed = stayed if clear_fit else 1.25 * stayed
+    needed = stayed if clear_fit or best.ambiguous else 1.25 * stayed
     if stayed > _MIN_STAYED_SHARE and _share_untouched(old_faces, new_faces, tol, best.rot, best.t) < needed:
         return None
     return best
@@ -257,7 +293,18 @@ def compare_aligned(old: Model, new: Model, direct_findings: int,
         return None
     moved = _transformed(old, alignment.rot, alignment.t)
     moved.warnings = old.warnings
-    result = compare_breps(moved, new, min_floor=2 * alignment.residual_mm)
+    result = compare_breps(moved, new, min_floor=2 * alignment.residual_mm, frame=alignment.rot)
     if len(result.findings) >= direct_findings and result.max_deviation_mm > direct_largest_mm / 2:
         return None
+    if alignment.ambiguous:
+        # Turned or in place, the part fits equally: turned is the reading only when it leaves an edit
+        # (a pure turn is detect_motion's to find) and that edit is clearly simpler, in fewer changes
+        # than the part read in place ("hole got wider" against "removed a hole here, added one there").
+        direct = compare_breps(old, new)
+        if result.identical or _changes(result) >= _changes(direct) or                 result.max_deviation_mm > direct.max_deviation_mm:
+            return None
     return moved, result, alignment
+
+
+def _changes(diff: PreciseDiff) -> int:
+    return sum(1 for f in diff.findings if f.kind not in SUMMARY_KINDS and not f.side_effect)

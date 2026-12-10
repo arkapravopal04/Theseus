@@ -13,6 +13,9 @@ import trimesh
 from theseus.formats.units import from_trimesh_name, to_mm_factor
 from theseus.model import LoadError, Model
 
+# Ends the load warning for bodies turned right way out (theseus.analyze counts them from it).
+INSIDE_OUT_SUFFIX = " flipped to face outward"
+
 
 def _orient_bodies(mesh: trimesh.Trimesh) -> tuple[trimesh.Trimesh, list[trimesh.Trimesh], int]:
     """Split into connected bodies and make every closed body face outward.
@@ -39,13 +42,33 @@ def _orient_bodies(mesh: trimesh.Trimesh) -> tuple[trimesh.Trimesh, list[trimesh
     return mesh, bodies, flipped
 
 
+def _damage_reason(path: str, fmt: str) -> str:
+    """Why a mesh file didn't parse, in plain words. The reader's own exception text is internal
+    (a numpy index error, or an optional module it reached for while guessing a text encoding)
+    and means nothing to the user, so it is never shown."""
+    if fmt == "stl":
+        import os
+        import struct
+
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            head = f.read(84)
+        if size >= 84 and not head.lstrip().lower().startswith(b"solid"):
+            (count,) = struct.unpack("<I", head[80:84])
+            return (f"it isn't a text STL, and as a binary STL its header promises {count:,} triangles "
+                    f"({84 + 50 * count:,} bytes) but the file is {size:,} bytes")
+        return "its contents aren't valid STL (neither text nor binary)"
+    return f"its contents aren't valid {fmt.upper()} data"
+
+
 def load_mesh(path: str, fmt: str, assume_units: str | None) -> Model:
     try:
         loaded = trimesh.load(path, file_type=fmt, force="mesh")
     except Exception as e:  # noqa: BLE001 — trimesh raises a wide variety of parse errors
-        raise LoadError(f"failed to parse {path}: {e}") from e
+        raise LoadError(f"{path}: couldn't read this {fmt.upper()}: {_damage_reason(path, fmt)}. It looks "
+                        f"incomplete or damaged; re-export it from your CAD app.") from e
     if not isinstance(loaded, trimesh.Trimesh) or len(loaded.faces) == 0:
-        raise LoadError(f"{path} parsed but contains no triangles")
+        raise LoadError(f"{path} was read but holds no triangles. Re-export it with the solid selected.")
 
     file_units = from_trimesh_name(getattr(loaded, "units", None))
     if file_units is not None:
@@ -58,11 +81,11 @@ def load_mesh(path: str, fmt: str, assume_units: str | None) -> Model:
         loaded.apply_scale(to_mm_factor(units))
 
     if not np.isfinite(loaded.vertices).all():
-        raise LoadError(f"{path} contains non-finite vertex coordinates")
+        raise LoadError(f"{path} has corrupt vertex coordinates (NaN or infinite). Re-export it from your CAD app.")
 
     mesh, bodies, flipped = _orient_bodies(loaded)
     model = Model(path, fmt, "mesh", mesh=mesh, units_note=note, bodies=bodies,
-                  mm_per_file_unit=to_mm_factor(units))
+                  mm_per_file_unit=to_mm_factor(units), declares_units=file_units is not None)
     if flipped:
-        model.warnings.append(f"{flipped} inside-out bod{'y' if flipped == 1 else 'ies'} flipped to face outward")
+        model.warnings.append(f"{flipped} inside-out bod{'y' if flipped == 1 else 'ies'}{INSIDE_OUT_SUFFIX}")
     return model

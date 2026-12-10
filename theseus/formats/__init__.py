@@ -157,6 +157,47 @@ def _describe_start(head: bytes) -> str:
     return f"it starts with {text[:40] + ('…' if len(text) > 40 else '')!r}"
 
 
+# Native CAD files theseus can't read, and how to get a STEP file out of the app they come from.
+NATIVE_FORMATS: dict[str, str] = {
+    ".sldprt": "a SolidWorks part: File > Save As > STEP AP214",
+    ".sldasm": "a SolidWorks assembly: File > Save As > STEP AP214",
+    ".ipt": "an Autodesk Inventor part: File > Export > CAD Format > STEP",
+    ".iam": "an Autodesk Inventor assembly: File > Export > CAD Format > STEP",
+    ".f3d": "a Fusion archive: File > Export > choose STEP",
+    ".f3z": "a Fusion archive: File > Export > choose STEP",
+    ".catpart": "a CATIA part: File > Save As > STEP",
+    ".catproduct": "a CATIA assembly: File > Save As > STEP",
+    ".prt": "a Creo, NX or SolidWorks part: File > Save As (or Export) > STEP",
+    ".asm": "a Creo or Solid Edge assembly: File > Save As (or Export) > STEP",
+    ".par": "a Solid Edge part: File > Save As > STEP",
+    ".dwg": "an AutoCAD drawing: export the 3D solid as STEP (the EXPORT command), or save a mesh as STL",
+    ".dxf": "a CAD drawing exchange file: export the 3D solid as STEP or STL from your CAD app",
+    ".skp": "a SketchUp model: File > Export > 3D Model > STL (or OBJ)",
+    ".3dm": "a Rhino model: File > Export Selected > STEP",
+}
+
+
+def unreadable_reason(path: str) -> str:
+    """Why theseus can't read this file, in plain words with a next step. Used when detect()
+    found no format (and for a folder, which can't be one)."""
+    if os.path.isdir(path):
+        return f"{path} is a folder, not a file. Pass the CAD file itself."
+    ext = os.path.splitext(path)[1].lower()
+    if ext in NATIVE_FORMATS:
+        return (f"{path} is {NATIVE_FORMATS[ext]}. theseus reads open formats, not native ones: "
+                f"export it as STEP (or STL) and compare those.")
+    try:
+        head = _read_head(path)
+    except OSError as e:
+        return f"{path} can't be opened ({e.strerror or e})."
+    if head.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")):  # zip: local header, empty, spanned
+        return (f"{path} is a zip archive, not a CAD file. Unzip it and compare the STEP, STL or "
+                f"other CAD file inside.")
+    supported = ", ".join(e.lstrip(".").upper() for e in extensions())
+    return (f"{path} isn't a CAD format theseus reads ({_describe_start(head)}). "
+            f"It reads {supported}; export your model as STEP or STL.")
+
+
 def detect(path: str) -> Format | None:
     """Work out a file's format. Returns None if it isn't a CAD file theseus can read."""
     head = _read_head(path)
@@ -175,28 +216,33 @@ def detect(path: str) -> Format | None:
 
 
 def load_model(path: str, assume_units: str | None = None) -> Model:
-    """Load any supported CAD file. `assume_units` declares the length unit of formats that
-    don't record one (STL/OBJ/PLY/OFF/BREP); formats that do record one ignore it.
+    """Load any supported CAD file. `assume_units` declares the length unit of files that don't
+    record one (STL/OBJ/PLY/OFF/BREP, a 3MF without a unit); files that do record one ignore it.
 
     Raises LoadError on unreadable, unrecognised, or empty files.
     """
     if assume_units is not None and assume_units not in MM_PER_UNIT:
         raise LoadError(f"unknown unit {assume_units!r} (expected one of {', '.join(MM_PER_UNIT)})")
+    if os.path.isdir(path):
+        raise LoadError(unreadable_reason(path))
     if not os.path.isfile(path):
-        raise LoadError(f"{path}: no such file")
+        raise LoadError(f"{path}: no such file. Check the spelling and the folder.")
 
     fmt = detect(path)
     if fmt is None:
-        raise LoadError(f"{path} is not a recognised CAD file")
+        raise LoadError(unreadable_reason(path))
     if fmt.required_header is not None:
         head = _read_head(path)
         if not fmt.sniff(path, head, os.path.getsize(path)):
             raise LoadError(f"{path} is not a {fmt.name.upper()} file: it doesn't open with the "
                             f"{fmt.required_header} header every {fmt.name.upper()} file has "
-                            f"({_describe_start(head)})")
-    model = fmt.loader(path, fmt.name, None if fmt.has_units else assume_units)
+                            f"({_describe_start(head)}). Re-export it from your CAD app.")
+    # Readers apply assume_units only when the file itself declares no unit (a 3MF may omit it).
+    model = fmt.loader(path, fmt.name, assume_units)
+    model.requested_units = assume_units
 
     if model.kind == "brep" and (model.shape is None or model.shape.IsNull()):
         # A successful read status only means the file parsed, not that it produced geometry.
-        raise LoadError(f"{path} parsed but contains no geometry (null shape)")
+        raise LoadError(f"{path} was read but holds no solid shapes. The file may be incomplete or "
+                            f"damaged, or hold only sketches or surfaces. Re-export it as a solid.")
     return model

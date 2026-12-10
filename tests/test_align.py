@@ -26,8 +26,8 @@ def analyze(tmp_path, old, new):
     return analyze_models(load_model(step(old, tmp_path / "a.step")), load_model(step(new, tmp_path / "b.step")))
 
 
-def section(r):
-    return diff_one_file("p", r["old"], r["new"], precise=r["precise"])
+def section(r, technical=False):
+    return diff_one_file("p", r["old"], r["new"], precise=r["precise"], technical=technical)
 
 
 def test_moved_and_edited_reports_only_the_edit(tmp_path):
@@ -36,8 +36,11 @@ def test_moved_and_edited_reports_only_the_edit(tmp_path):
     assert alignment["translation"] == pytest.approx([5, 3, 0], abs=1e-6)
     assert alignment["rotation_deg"] == 0
     text = section(r)
-    assert "Lined up first: moved by (+5.000, +3.000, +0.000) mm." in text
-    assert "Ø +2.000 mm" in text
+    assert "**First, the part moved 5 mm in +X and 3 mm in +Y.**" in text
+    assert "1 change:" in text and "through hole at (55, 28) got wider: Ø8 → Ø10 mm" in text
+    technical = section(r, technical=True)
+    assert "Lined up first: moved by (+5.000, +3.000, +0.000) mm." in technical
+    assert "Ø +2.000 mm" in technical
     # The plate's faces aren't reported as moved: all that's left is the hole, and its top and
     # bottom faces (whose areas it changes) as a summary.
     assert [f["kind"] for f in r["precise"]["findings"] if f["kind"] not in ("retrim", "vertices")] == ["surface"]
@@ -48,7 +51,10 @@ def test_moved_and_edited_reports_only_the_edit(tmp_path):
 def test_rotated_and_edited_reports_only_the_edit(tmp_path):
     r = analyze(tmp_path, part(), moved(part(hole_r=5.0), (10, -4, 2), 30, (1, 1, 1)))
     assert r["precise"]["alignment"]["rotation_deg"] == pytest.approx(30, abs=1e-6)
-    assert "Ø +2.000 mm" in section(r)
+    text = section(r)
+    assert "**First, the part rotated 30° about (0.577, 0.577, 0.577)" in text
+    assert "1 change:" in text and "got wider: Ø8 → Ø10 mm" in text
+    assert "Ø +2.000 mm" in section(r, technical=True)
     assert [f["kind"] for f in r["precise"]["findings"] if f["kind"] not in ("retrim", "vertices")] == ["surface"]
 
 
@@ -56,8 +62,11 @@ def test_mirrored_and_edited_says_mirrored_and_reports_the_edit(tmp_path):
     r = analyze(tmp_path, part(), mirrored(part(hole_r=5.0)))
     assert r["precise"]["alignment"]["mirror"]["normal"] == pytest.approx([0, 0, 1], abs=1e-9)
     text = section(r)
-    assert "Lined up first: mirrored about XY." in text
-    assert "Ø +2.000 mm" in text
+    assert "**First, the mirror image through z = 0 (opposite hand).**" in text
+    assert "1 change:" in text and "through hole at (50, 25) got wider: Ø8 → Ø10 mm" in text
+    technical = section(r, technical=True)
+    assert "Lined up first: mirrored about XY." in technical
+    assert "Ø +2.000 mm" in technical
 
 
 def test_mirrored_about_its_own_base_and_edited(tmp_path):
@@ -68,7 +77,10 @@ def test_mirrored_about_its_own_base_and_edited(tmp_path):
 
     r = analyze(tmp_path, blind(2.5), mirrored(blind(3.0)))
     assert r["precise"]["alignment"]["mirror"]
-    assert "blind hole along Z Ø5.000 → 6.000" in section(r)
+    text = section(r)
+    assert "**First, the mirror image through z = 0 (opposite hand).**" in text
+    assert "blind hole at (120, 25) got wider: Ø5 → Ø6 mm" in text
+    assert "blind hole along Z Ø5.000 → 6.000" in section(r, technical=True)
 
 
 def test_an_edit_in_place_is_not_aligned(tmp_path):
@@ -100,7 +112,10 @@ def test_all_holes_shifting_is_not_the_part_moving(tmp_path):
 
     r = analyze(tmp_path, holes(0), holes(5))
     assert "alignment" not in r["precise"]
-    assert "axis moved 5.000 mm" in section(r)
+    text = section(r)
+    assert "18 changes:" in text and "hole moved 5 mm in +X: (30, 25) → (35, 25)" in text
+    assert "part moved" not in text and "First," not in text
+    assert "axis moved 5.000 mm" in section(r, technical=True)
 
 
 def test_faces_split_differently_on_a_moved_part_are_not_changes(tmp_path):

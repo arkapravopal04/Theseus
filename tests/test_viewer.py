@@ -94,3 +94,35 @@ def test_viewer_works_in_a_browser(tmp_path):
     assert result["views"] == ["Before", "After", "Overlay", "Difference"]
     assert result["findings"] >= 1
     assert result["measured"].endswith(")") and "mm" in result["measured"]
+
+
+def test_markers_match_the_numbered_change_list_and_skip_side_effects():
+    from theseus.images import finding_markers, numbered_findings
+
+    precise = {"findings": [
+        {"what": "plane moved", "plain": "wall moved", "magnitude_mm": 2.0, "at": [1.0, 2.0, 3.0]},
+        {"what": "vertices moved", "plain": "corners moved", "magnitude_mm": 3.0, "at": [4.0, 4.0, 4.0],
+         "side_effect": True},
+        {"what": "4 faces re-trimmed", "kind": "retrim", "magnitude_mm": 0.5, "at": [0.0, 0.0, 0.0]},
+    ]}
+    assert [m.label for m in finding_markers(precise)] == ["1"]
+    assert [f["n"] for f in numbered_findings(precise)] == [1]
+    assert numbered_findings(precise)[0]["what"] == "wall moved"
+
+
+def test_legend_is_rounded_and_drops_an_empty_volume():
+    from theseus.images import plain_legend
+
+    legend = [((1, 0, 0), "added (4908.000 mm³)"), ((0, 1, 0), "removed (0.000 mm³)"), ((0, 0, 1), "other")]
+    assert [label for _, label in plain_legend(legend)] == ["added: 4,908 mm³", "other"]
+
+
+def test_viewer_can_switch_to_technical_wording(tmp_path):
+    from theseus.viewer import use_technical_wording
+
+    path = str(tmp_path / "v.html")
+    write_viewer(path, "x", {}, ((0, 0, 0), (1e-16, 1, 1.97740637573)), [], [])
+    page = open(path, encoding="utf-8").read()
+    assert '"technical": false' in page and "e-16" not in page and "<title>x — 3D view</title>" in page
+    use_technical_wording(path)
+    assert '"technical": true' in open(path, encoding="utf-8").read()

@@ -37,6 +37,7 @@ jobs:
           /tmp/v/bin/pip install dist/*.whl
           cd /tmp
           /tmp/v/bin/theseus --version
+          /tmp/v/bin/theseus doctor
           /tmp/v/bin/theseus textconv "$GITHUB_WORKSPACE/tests/fixtures/cube20.step"
           /tmp/v/bin/theseus compare "$GITHUB_WORKSPACE/tests/fixtures/cube20.step" \
             "$GITHUB_WORKSPACE/tests/fixtures/bracket_fillets.step" --no-open --no-images --out /tmp/report

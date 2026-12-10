@@ -54,7 +54,9 @@ def test_translation(tmp_path, base):
     assert motion["translation"] == pytest.approx([5, 0, 0], abs=1e-9)
     assert motion["rotation_deg"] == 0
     section = diff_one_file("plate.step", r["old"], r["new"], precise=r["precise"])
-    assert "— moved (+5.000 mm X; shape unchanged)" in section
+    assert "— moved\n- The whole part moved 5 mm in +X; its shape is unchanged." in section
+    technical = diff_one_file("plate.step", r["old"], r["new"], precise=r["precise"], technical=True)
+    assert "— moved (+5.000 mm X; shape unchanged)" in technical
 
 
 def test_one_micron_move_is_still_a_move(tmp_path, base):
@@ -102,27 +104,37 @@ def test_mirror_image_gets_a_mirror_verdict(tmp_path):
     assert mirror["normal"] == pytest.approx([0, 0, 1], abs=1e-9)
     assert mirror["turn_deg"] == 0
     section = diff_one_file("p", r["old"], r["new"], precise=r["precise"])
-    assert "— mirrored (about XY; opposite hand)" in section
+    assert "— mirrored\n- The new part is the mirror image of the old one through z = 0 (opposite hand); " \
+        "its shape is otherwise identical." in section
+    technical = diff_one_file("p", r["old"], r["new"], precise=r["precise"], technical=True)
+    assert "— mirrored (about XY; opposite hand)" in technical
 
 
 def test_mirror_plane_away_from_the_origin_is_located(tmp_path):
     r = analyze(step(chiral(), tmp_path / "a.step"),
                 step(mirrored(chiral(), (0, 0, 7)), tmp_path / "b.step"))
     assert r["precise"]["motion"]["mirror"]["offset"] == pytest.approx(7, abs=1e-6)
-    assert "about XY at z = 7.000" in diff_one_file("p", r["old"], r["new"], precise=r["precise"])
+    assert "mirror image of the old one through z = 7 (opposite hand)" in \
+        diff_one_file("p", r["old"], r["new"], precise=r["precise"])
+    assert "about XY at z = 7.000" in diff_one_file("p", r["old"], r["new"], precise=r["precise"], technical=True)
 
 
 def test_mirrored_and_moved_is_still_a_mirror(tmp_path):
     r = analyze(step(chiral(), tmp_path / "a.step"),
                 step(moved(mirrored(chiral()), (5, 3, 0), 30, (0, 0, 1)), tmp_path / "b.step"))
     assert r["precise"]["motion"]["mirror"]
-    assert "— mirrored (" in diff_one_file("p", r["old"], r["new"], precise=r["precise"])
+    assert "— mirrored\n- The new part is the mirror image of the old one through z = 0 (opposite hand), " \
+        "then turned 30°, then moved 2.83 mm in +X and 5.1 mm in +Y" in \
+        diff_one_file("p", r["old"], r["new"], precise=r["precise"])
+    assert "— mirrored (" in diff_one_file("p", r["old"], r["new"], precise=r["precise"], technical=True)
 
 
 def test_mirrored_and_slid_says_so(tmp_path):
     r = analyze(step(chiral(), tmp_path / "a.step"), step(moved(mirrored(chiral()), (5, 3, 0)), tmp_path / "b.step"))
-    assert "mirrored (about XY, then moved by (+5.000, +3.000, +0.000) mm; opposite hand)" in \
+    assert "mirror image of the old one through z = 0 (opposite hand), then moved 5 mm in +X and 3 mm in +Y" in \
         diff_one_file("p", r["old"], r["new"], precise=r["precise"])
+    assert "mirrored (about XY, then moved by (+5.000, +3.000, +0.000) mm; opposite hand)" in \
+        diff_one_file("p", r["old"], r["new"], precise=r["precise"], technical=True)
 
 
 def test_symmetric_part_mirrored_reads_as_moved_not_mirrored(tmp_path, base):
@@ -158,3 +170,65 @@ def test_mesh_move(tmp_path):
     box.export(tmp_path / "b.stl")
     motion = analyze(tmp_path / "a.stl", tmp_path / "b.stl")["precise"]["motion"]
     assert motion["rotation_deg"] == pytest.approx(45, abs=1e-4)
+
+
+def test_a_pure_move_has_no_face_findings(tmp_path, base):
+    """The motion is the one finding: the world-space face differences are just the move."""
+    r = analyze(base, step(moved(plate(), (5, 3, 0)), tmp_path / "n.step"))
+    assert r["precise"]["motion"]["kind"] == "translation"
+    assert r["precise"]["findings"] == [] and r["precise"]["max_deviation_mm"] == 0.0
+
+
+def test_rotation_is_reported_about_a_point_not_as_a_centre_of_mass_shift(tmp_path, base):
+    """Turned 90° about the vertical line through (10, 20): a rotation about that point, no slide."""
+    t = gp_Trsf()
+    t.SetRotation(gp_Ax1(gp_Pnt(10, 20, 0), gp_Dir(0, 0, 1)), math.radians(90))
+    r = analyze(base, step(BRepBuilderAPI_Transform(plate(), t, True).Shape(), tmp_path / "n.step"))
+    motion = r["precise"]["motion"]
+    assert motion["kind"] == "rotation"
+    assert motion["angle_deg"] == pytest.approx(90, abs=1e-6) == motion["rotation_deg"]
+    assert motion["axis"] == pytest.approx([0, 0, 1], abs=1e-9)
+    assert motion["center"] == pytest.approx([10, 20, 0], abs=1e-6)
+    assert motion["translation"] == pytest.approx([0, 0, 0], abs=1e-6)
+    assert r["precise"]["findings"] == []
+
+
+def test_mirror_motion_has_a_kind(tmp_path):
+    r = analyze(step(chiral(), tmp_path / "a.step"), step(mirrored(chiral()), tmp_path / "b.step"))
+    assert r["precise"]["motion"]["kind"] == "mirror"
+    assert r["precise"]["findings"] == []
+
+
+def test_same_part_in_different_units_is_flagged(tmp_path):
+    """2 × 1 × 0.5 and 50.8 × 25.4 × 12.7: the same numbers in mm and in inches, not a resize."""
+    small = step(BRepPrimAPI_MakeBox(2, 1, 0.5).Shape(), tmp_path / "a.step")
+    big = step(BRepPrimAPI_MakeBox(50.8, 25.4, 12.7).Shape(), tmp_path / "b.step")
+    r = analyze(small, big)
+    (w,) = [w for w in r["warnings"] if w["code"] == "units_mismatch"]
+    assert w["scale"] == pytest.approx(25.4) and w["suggest_units"] == "in" and w["file"] == "old"
+    assert w["message"]
+    r = analyze(big, small)
+    (w,) = [w for w in r["warnings"] if w["code"] == "units_mismatch"]
+    assert w["scale"] == pytest.approx(1 / 25.4) and w["file"] == "new"
+
+
+def test_a_real_resize_is_not_a_units_mix_up(tmp_path):
+    r = analyze(step(BRepPrimAPI_MakeBox(20, 10, 5).Shape(), tmp_path / "a.step"),
+                step(BRepPrimAPI_MakeBox(40, 20, 10).Shape(), tmp_path / "b.step"))
+    assert not [w for w in r["warnings"] if w["code"] == "units_mismatch"]
+
+
+def test_more_than_one_body_warns_about_assembly_support(tmp_path):
+    from OCP.BRep import BRep_Builder
+    from OCP.TopoDS import TopoDS_Compound
+
+    builder, both = BRep_Builder(), TopoDS_Compound()
+    builder.MakeCompound(both)
+    builder.Add(both, BRepPrimAPI_MakeBox(10, 10, 10).Shape())
+    builder.Add(both, BRepPrimAPI_MakeBox(gp_Pnt(20, 0, 0), 10, 10, 10).Shape())
+    r = analyze(step(BRepPrimAPI_MakeBox(10, 10, 10).Shape(), tmp_path / "a.step"), step(both, tmp_path / "b.step"))
+    (w,) = [w for w in r["warnings"] if w["code"] == "assembly"]
+    assert (w["old_bodies"], w["new_bodies"]) == (1, 2) and w["message"]
+    single = analyze(step(BRepPrimAPI_MakeBox(10, 10, 10).Shape(), tmp_path / "c.step"),
+                     step(BRepPrimAPI_MakeBox(10, 10, 12).Shape(), tmp_path / "d.step"))
+    assert single["warnings"] == []

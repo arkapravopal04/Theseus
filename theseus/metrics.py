@@ -25,8 +25,6 @@ from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.BRepMesh import BRepMesh_IncrementalMesh
 from OCP.GeomAbs import GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Plane, GeomAbs_Sphere, GeomAbs_Torus
 
-import trimesh
-
 from theseus.model import Model, part_of
 
 METRICS_SCHEMA = 2
@@ -164,6 +162,8 @@ def _mesh_metrics(model: Model) -> dict:
     if vol:
         weighted = sum(b.volume * b.center_mass for b in closed)
         com = tuple(float(c) for c in weighted / vol)
+        import trimesh
+
         whole = closed[0] if len(closed) == 1 else trimesh.util.concatenate(closed)
         inertia = whole.moment_inertia.tolist()  # about the combined centre of mass, unit density
 
