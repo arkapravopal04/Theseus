@@ -11,12 +11,14 @@ import html
 import re
 
 import theseus
-from theseus.compare import DEFAULT_THRESHOLDS, Section, Thresholds, file_section
+from theseus.compare import DEFAULT_THRESHOLDS, Section, Thresholds, file_section, table_headline
 from theseus.fmt import fmt_len
 
 _ORDER = ["changed", "mirrored", "moved", "new", "deleted", "micro", "unchanged", "identical"]
 STATUS_LABEL = {"changed": "changed", "mirrored": "mirrored", "moved": "moved", "new": "new", "deleted": "deleted",
           "micro": "micro-change", "unchanged": "no significant change", "identical": "identical"}
+PLAIN_STATUS_LABEL = {"changed": "changed", "mirrored": "mirrored", "moved": "moved", "new": "new file", "deleted": "deleted",
+                      "micro": "tiny change", "unchanged": "no significant change", "identical": "identical"}
 
 
 def _inline(text: str) -> str:
@@ -28,45 +30,54 @@ def _inline(text: str) -> str:
 
 
 def _bullets(lines: list[str]) -> str:
-    """Two-level markdown bullet lists ("- a", "  - b") as nested <ul>s."""
-    out, open_sub = ["<ul>"], False
+    """Two-level markdown lists ("- a", "  - b", "  1. c") as nested <ul>/<ol>s."""
+    out, open_sub = ["<ul>"], None
     for line in lines:
-        if line.startswith("  - "):
-            if not open_sub:
-                out.append("<ul>")
-                open_sub = True
-            out.append(f"<li>{_inline(line[4:])}</li>")
+        numbered = re.match(r"  \d+\. (.*)", line)
+        if line.startswith("  - ") or numbered:
+            tag = "ol" if numbered else "ul"
+            if open_sub != tag:
+                if open_sub:
+                    out.append(f"</{open_sub}>")
+                out.append(f"<{tag}>")
+                open_sub = tag
+            out.append(f"<li>{_inline(numbered.group(1) if numbered else line[4:])}</li>")
         elif line.startswith("- "):
             if open_sub:
-                out.append("</ul>")
-                open_sub = False
+                out.append(f"</{open_sub}>")
+                open_sub = None
             out.append(f"<li>{_inline(line[2:])}")
     if open_sub:
-        out.append("</ul>")
+        out.append(f"</{open_sub}>")
     out.append("</ul>")
     return "\n".join(out)
 
 
-def _images(images: dict[str, str]) -> str:
+def _images(images: dict[str, str], technical: bool = False) -> str:
+    diff = "Difference" if technical else "What changed"
     cells = [f'<figure><a href="{html.escape(images[k])}"><img src="{html.escape(images[k])}" alt="{label}"></a>'
              f"<figcaption>{label}</figcaption></figure>"
-             for k, label in (("before", "Before"), ("after", "After"), ("diff", "Difference")) if k in images]
-    links = [f'<a class="button" href="{html.escape(images[k])}">{label}</a>'
-             for k, label in (("viewer", "Open interactive 3D view"), ("views", "Standard views")) if k in images]
+             for k, label in (("before", "Before"), ("after", "After"), ("diff", diff)) if k in images]
+    buttons = (("viewer", "Open interactive 3D view"), ("views", "Standard views")) if technical else \
+        (("viewer", "Rotate it in 3D"), ("views", "More views"))
+    links = [f'<a class="button" href="{html.escape(images[k])}">{label}</a>' for k, label in buttons if k in images]
     return (f'<div class="images">{"".join(cells)}</div>' if cells else "") + \
         (f'<p class="links">{" ".join(links)}</p>' if links else "")
 
 
-def _section(s: Section, images: dict[str, str]) -> str:
+def _section(s: Section, images: dict[str, str], technical: bool = False) -> str:
+    labels = STATUS_LABEL if technical else PLAIN_STATUS_LABEL
     detail = s.suffix.strip(" —")
     if detail.startswith("(") and detail.endswith(")"):
         detail = detail[1:-1]
-    detail = "" if detail in (s.status, STATUS_LABEL[s.status]) else f'<p class="detail">{_inline(detail)}</p>'
+    detail = "" if detail in (s.status, labels[s.status], "new file") else f'<p class="detail">{_inline(detail)}</p>'
+    if not technical and s.headline:
+        detail = f'<p class="detail">{_inline(s.headline)}</p>'
     renamed = (f' <span class="detail">renamed from <code>{html.escape(s.old_path)}</code></span>'
                if s.old_path and s.old_path != s.path else "")
     return (f'<section class="file {s.status}" id="{html.escape(s.path)}">'
-            f'<h2><code>{html.escape(s.path)}</code> <span class="badge {s.status}">{STATUS_LABEL[s.status]}</span>{renamed}</h2>'
-            f"{detail}{_images(images)}{_bullets(s.lines)}</section>")
+            f'<h2><code>{html.escape(s.path)}</code> <span class="badge {s.status}">{labels[s.status]}</span>{renamed}</h2>'
+            f"{detail}{_images(images, technical)}{_bullets(s.lines)}</section>")
 
 
 def render_html(
@@ -77,26 +88,42 @@ def render_html(
     errors: list[str] = (),
     title: str = "theseus report",
     subtitle: str = "",
+    technical: bool = False,
 ) -> str:
     """results: path -> (old_metrics, new_metrics[, precise]), as for compare.build_report.
     images: path -> {"before"/"after"/"diff"/"views"/"viewer": link relative to the page}."""
     renamed_from, images = renamed_from or {}, images or {}
-    sections = [file_section(p, v[0], v[1], thresholds, renamed_from.get(p), v[2] if len(v) > 2 else None)
+    sections = [file_section(p, v[0], v[1], thresholds, renamed_from.get(p), v[2] if len(v) > 2 else None, technical,
+                             v[3] if len(v) > 3 else None)
                 for p, v in results.items()]
     sections = sorted((s for s in sections if s), key=lambda s: _ORDER.index(s.status))
 
-    rows = "".join(
-        f'<tr><td><a href="#{html.escape(s.path)}"><code>{html.escape(s.path)}</code></a></td>'
-        f'<td><span class="badge {s.status}">{STATUS_LABEL[s.status]}</span></td>'
-        f"<td>{fmt_len(s.largest_mm) if s.largest_mm else '—'}</td><td>{_inline(s.headline)}</td></tr>"
-        for s in sections)
-    body = (f"<table><thead><tr><th>File</th><th>Result</th><th>Largest difference</th><th>What changed</th></tr>"
-            f"</thead><tbody>{rows}</tbody></table>" + "".join(_section(s, images.get(s.path, {})) for s in sections)
-            if sections else "<p>No CAD file changes to report.</p>")
+    if technical:
+        rows = "".join(
+            f'<tr><td><a href="#{html.escape(s.path)}"><code>{html.escape(s.path)}</code></a></td>'
+            f'<td><span class="badge {s.status}">{STATUS_LABEL[s.status]}</span></td>'
+            f"<td>{fmt_len(s.largest_mm) if s.largest_mm else '—'}</td><td>{_inline(s.headline)}</td></tr>"
+            for s in sections)
+        head = "<th>File</th><th>Result</th><th>Largest difference</th><th>What changed</th>"
+    else:
+        rows = "".join(
+            f'<tr><td><a href="#{html.escape(s.path)}"><code>{html.escape(s.path)}</code></a></td>'
+            f'<td><span class="badge {s.status}">{PLAIN_STATUS_LABEL[s.status]}</span></td>'
+            f"<td>{_inline(table_headline(s))}</td></tr>"
+            for s in sections)
+        head = "<th>File</th><th>Result</th><th>What changed</th>"
+    empty = "No CAD file changes to report." if technical else "No CAD files changed."
+    table_class = ' class="technical"' if technical else ""
+    body = (f"<table{table_class}><thead><tr>{head}</tr>"
+            f"</thead><tbody>{rows}</tbody></table>" + "".join(_section(s, images.get(s.path, {}), technical)
+                                                              for s in sections)
+            if sections else f"<p>{empty}</p>")
     if errors:
-        body += "<section class='file'><h2>Skipped</h2>" + _bullets([f"- {e}" for e in errors]) + "</section>"
+        heading = "Skipped" if technical else "Couldn't compare"
+        body += f"<section class='file'><h2>{heading}</h2>" + _bullets([f"- {e}" for e in errors]) + "</section>"
+    subtitle_html = f'<p class="subtitle">{html.escape(subtitle)}</p>' if subtitle else ""
 
-    return _PAGE.format(title=html.escape(title), subtitle=html.escape(subtitle), body=body,
+    return _PAGE.format(title=html.escape(title), subtitle=subtitle_html, body=body,
                         version=html.escape(theseus.__version__))
 
 
@@ -129,11 +156,11 @@ figcaption {{ font-size:13px; color:var(--muted); text-align:center; }}
 .button {{ display:inline-block; padding:7px 12px; border-radius:8px; background:var(--accent); color:#fff; text-decoration:none; }}
 a {{ color:var(--accent); }} code {{ font-size:0.92em; }} ul ul {{ margin:4px 0; }}
 footer {{ color:var(--muted); font-size:13px; margin-top:24px; }}
-@media (max-width:640px) {{ th:nth-child(3), td:nth-child(3) {{ display:none; }} }}
+@media (max-width:640px) {{ table.technical th:nth-child(3), table.technical td:nth-child(3) {{ display:none; }} }}
 </style></head>
 <body><main>
-<h1>{title}</h1><p class="subtitle">{subtitle}</p>
+<h1>{title}</h1>{subtitle}
 {body}
-<footer>theseus {version} · everything here was computed on this computer; no files were uploaded anywhere.</footer>
+<footer>theseus {version} · nothing left your computer: no files were uploaded anywhere.</footer>
 </main></body></html>
 """

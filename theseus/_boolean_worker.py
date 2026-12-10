@@ -15,7 +15,7 @@ from OCP.BRep import BRep_Builder
 from OCP.BRepTools import BRepTools
 from OCP.TopoDS import TopoDS_Shape
 
-from theseus.diff.visual import _brep_cut
+from theseus._cut import brep_cut as _brep_cut
 
 
 def _read(path: str) -> TopoDS_Shape:

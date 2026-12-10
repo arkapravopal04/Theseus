@@ -3,6 +3,8 @@ model edges on top, correct transparency (depth peeling), 2x supersampled."""
 
 from __future__ import annotations
 
+import atexit
+
 import numpy as np
 import vtkmodules.vtkRenderingOpenGL2  # noqa: F401 — registers the OpenGL render window
 from vtkmodules.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray, vtk_to_numpy
@@ -20,6 +22,29 @@ from vtkmodules.vtkRenderingCore import (
 from theseus.render.scene import EDGE_COLOUR, Camera, Layer
 
 SUPERSAMPLE = 2
+
+_window: vtkRenderWindow | None = None  # one offscreen window, reused: creating a GL context costs ~0.3 s
+
+
+def _shared_window() -> vtkRenderWindow:
+    global _window
+    if _window is None:
+        _window = vtkRenderWindow()
+        _window.SetOffScreenRendering(1)
+        _window.SetMultiSamples(0)
+        _window.SetAlphaBitPlanes(1)
+        atexit.register(close_window)
+    return _window
+
+
+def close_window() -> None:
+    """Release the shared window while its X display still exists. Merely finalizing it isn't
+    enough: the object itself, freed later at interpreter shutdown, talks to the X server too, and
+    once theseus's own Xvfb has gone Xlib ends the process with exit code 1."""
+    global _window
+    if _window is not None:
+        _window.Finalize()
+        _window = None  # the last reference: VTK frees the window now, display still up
 
 
 def _cells(indices: np.ndarray, per_cell: int) -> vtkCellArray:
@@ -126,10 +151,7 @@ def render(layers: list[Layer], camera: Camera) -> np.ndarray:
     cam.SetParallelScale(camera.half_height)
     cam.SetClippingRange(distance * 0.01, distance * 2.0 + camera.half_height * 40)
 
-    window = vtkRenderWindow()
-    window.SetOffScreenRendering(1)
-    window.SetMultiSamples(0)
-    window.SetAlphaBitPlanes(1)
+    window = _shared_window()
     window.AddRenderer(renderer)
     window.SetSize(width * SUPERSAMPLE, height * SUPERSAMPLE)
     window.Render()
@@ -142,7 +164,7 @@ def render(layers: list[Layer], camera: Camera) -> np.ndarray:
     image = grab.GetOutput()
     w, h, _ = image.GetDimensions()
     pixels = vtk_to_numpy(image.GetPointData().GetScalars()).reshape(h, w, -1)[::-1, :, :3].astype(np.float32)
-    window.Finalize()
+    window.RemoveRenderer(renderer)  # the window outlives this call; the scene doesn't
 
     # Box-filter the supersampled image down: cheap, robust anti-aliasing.
     s = SUPERSAMPLE

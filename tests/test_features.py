@@ -54,6 +54,11 @@ def filleted(radius=3.0):
 
 def compare(tmp_path, old, new):
     r = analyze_models(load_model(step(old, tmp_path / "a.step")), load_model(step(new, tmp_path / "b.step")))
+    return r, diff_one_file("p", r["old"], r["new"], precise=r["precise"], technical=True)
+
+
+def compare_plain(tmp_path, old, new):
+    r = analyze_models(load_model(step(old, tmp_path / "a.step")), load_model(step(new, tmp_path / "b.step")))
     return r, diff_one_file("p", r["old"], r["new"], precise=r["precise"])
 
 
@@ -186,3 +191,14 @@ def test_hole_edit_on_a_moved_part_uses_feature_words(tmp_path):
 def test_identical_parts_have_no_feature_findings(tmp_path):
     r, _ = compare(tmp_path, cut_cyl(box(), 4), cut_cyl(box(), 4))
     assert r["precise"]["identical"]
+
+
+def test_plain_wording_of_features(tmp_path):
+    """The default wording names the feature and says what it did, in plain numbers."""
+    _, text = compare_plain(tmp_path, cut_cyl(box(), 4), cut_cyl(box(), 5))
+    assert "through hole at (30, 30) got wider: Ø8 → Ø10 mm" in text
+    assert "Ø +2.000 mm" not in text and "along Z" not in text
+    _, text = compare_plain(tmp_path, filleted(3.0), filleted(4.0))
+    assert "fillet radius 3 → 4 mm on the edge at" in text
+    _, text = compare_plain(tmp_path, box(), cut_cyl(box(), 4))
+    assert "added Ø8 through hole at (30, 30)" in text

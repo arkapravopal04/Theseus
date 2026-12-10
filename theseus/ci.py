@@ -27,7 +27,8 @@ import subprocess
 import sys
 import tempfile
 
-from theseus.compare import DEFAULT_THRESHOLDS, REPORT_MARKER, SENSITIVITY, Thresholds, build_report
+from theseus.compare import (DEFAULT_THRESHOLDS, REPORT_MARKER, SENSITIVITY, Thresholds, build_report, explain_load_error,
+                             images_error_text, precise_error_text)
 from theseus.gitops import ZERO_SHA, Change, changed_files, materialize, merge_base
 from theseus.isolate import DEFAULT_TIMEOUT_S, analyze_isolated
 from theseus.model import LoadError
@@ -42,7 +43,7 @@ DEFAULT_MAX_FILE_MB = 50
 # GitHub rejects comment bodies over 65,536 characters; leave room for the overflow note.
 COMMENT_BUDGET = 60_000
 
-Results = dict[str, tuple[dict | None, dict | None, dict | None]]  # old, new, precise
+Results = dict[str, tuple]  # path -> (old, new, precise[, warnings])
 Images = dict[str, dict[str, str]]  # path -> {"before"/"after"/"diff"/"views": file or URL}
 ARTIFACT_NAME = "theseus-images"
 
@@ -66,9 +67,10 @@ def diff_range() -> tuple[str, str] | None:
 
 def analyze(
     changes: list[Change], base: str, head: str | None, *, timeout: float, max_bytes: int, units: str | None,
-    image_root: str | None = None,
+    image_root: str | None = None, technical: bool = False, views: bool = False,
 ) -> tuple[Results, dict[str, str], list[str], Images]:
-    """Returns (results, renamed_from, skipped-file messages, rendered image files)."""
+    """Returns (results, renamed_from, skipped-file messages, rendered image files).
+    views: also draw the (slow) standard-views sheet for each file."""
     results: Results = {}
     renamed_from: dict[str, str] = {}
     errors: list[str] = []
@@ -90,27 +92,28 @@ def analyze(
             if old_file is None and new_file is None:
                 continue
             image_dir = os.path.join(image_root, slug(change.path)) if image_root else None
-            result = analyze_isolated(old_file, new_file, timeout, units, image_dir, change.path)
+            result = analyze_isolated(old_file, new_file, timeout, units, image_dir, change.path,
+                                      **({"views": True} if views else {}))
             if result["not_cad"]:
                 continue  # e.g. a compiled .obj object file: not ours to report on
             old_err, new_err = result["old_error"], result["new_error"]
 
             # Messages name the temp copy; point them at the file in the repo instead.
             if old_err:
-                errors.append(f"{change.old_path} (old version): {old_err.replace(old_file, change.old_path)}")
+                errors.append(explain_load_error(old_err, old_file, change.old_path, "old", technical))
             if new_err:
-                errors.append(f"{change.path} (new version): {new_err.replace(new_file, change.path)}")
+                errors.append(explain_load_error(new_err, new_file, change.path, "new", technical))
             # A version that exists but failed to load must not read as "new file"/"deleted":
             # report the file only under Skipped.
             if old_err or new_err or (result["old"] is None and result["new"] is None):
                 continue
             if result["precise_error"]:
-                errors.append(f"{change.path}: {result['precise_error']} — showing metrics only")
-            results[change.path] = (result["old"], result["new"], result["precise"])
+                errors.append(precise_error_text(change.path, result["precise_error"], technical))
+            results[change.path] = (result["old"], result["new"], result["precise"], result.get("warnings") or [])
             if change.status == "R":
                 renamed_from[change.path] = change.old_path
             if result["images_error"]:
-                errors.append(f"{change.path}: images unavailable ({result['images_error']}) — text report only")
+                errors.append(images_error_text(change.path, result["images_error"], technical))
             if result["images"]:
                 images[change.path] = {k: os.path.join(image_dir, v) for k, v in result["images"].items()}
 
@@ -119,18 +122,19 @@ def analyze(
 
 def render_report(results: Results, renamed_from: dict[str, str], errors: list[str],
                   thresholds: Thresholds = DEFAULT_THRESHOLDS, images: Images | None = None,
-                  footer: str | None = None) -> str:
-    report = build_report(results, thresholds, renamed_from, images, footer)
+                  footer: str | None = None, technical: bool = False) -> str:
+    report = build_report(results, thresholds, renamed_from, images, footer, technical)
     if errors:
-        report += "\n### Skipped\n" + "\n".join(f"- {e}" for e in errors) + "\n"
+        heading = "Skipped" if technical else "Couldn't compare"
+        report += f"\n### {heading}\n" + "\n".join(f"- {e}" for e in errors) + "\n"
     return report
 
 
 def fit_comment(results: Results, renamed_from: dict[str, str], errors: list[str], run_url: str | None,
                 thresholds: Thresholds = DEFAULT_THRESHOLDS, images: Images | None = None,
-                footer: str | None = None) -> str:
+                footer: str | None = None, technical: bool = False) -> str:
     """The report, trimmed file by file to fit in a PR comment when a change touches many files."""
-    report = render_report(results, renamed_from, errors, thresholds, images, footer)
+    report = render_report(results, renamed_from, errors, thresholds, images, footer, technical)
     if len(report) <= COMMENT_BUDGET:
         return report
 
@@ -138,8 +142,9 @@ def fit_comment(results: Results, renamed_from: dict[str, str], errors: list[str
     where = f"the [workflow run's job summary]({run_url})" if run_url else "the workflow run's job summary"
     for keep in range(len(paths) - 1, -1, -1):
         subset = {p: results[p] for p in paths[:keep]}
-        trimmed = render_report(subset, renamed_from, errors[:20], thresholds, images, footer)
-        trimmed += f"\n*…and {len(paths) - keep} more file(s) — full report in {where}.*\n"
+        trimmed = render_report(subset, renamed_from, errors[:20], thresholds, images, footer, technical)
+        rest = len(paths) - keep
+        trimmed += f"\n*…and {rest} more file{'s' if rest > 1 else ''} — full report in {where}.*\n"
         if len(trimmed) <= COMMENT_BUDGET:
             return trimmed
     return f"{REPORT_MARKER}\n## theseus report\n\nReport too large for a comment — see {where}.\n"
@@ -180,13 +185,15 @@ def main() -> int:
     try:
         changes = changed_files(base, head)
     except subprocess.CalledProcessError as e:
-        _log(f"git diff failed: {(e.stderr or b'').decode(errors='replace').strip() or e}")
-        _log("is the checkout shallow? actions/checkout needs `fetch-depth: 0`")
+        reason = (e.stderr or b"").decode(errors="replace").strip().removeprefix("fatal: ") or str(e)
+        _log(f"couldn't read the changed files from git ({reason}). Is the checkout shallow? "
+             "actions/checkout needs `fetch-depth: 0`.")
         return 0
 
     sensitivity = os.environ.get("THESEUS_SENSITIVITY") or "engineering"
     if sensitivity not in SENSITIVITY:
-        _log(f"unknown sensitivity {sensitivity!r} (expected one of {', '.join(SENSITIVITY)}); using engineering")
+        _log(f"the sensitivity setting is {sensitivity!r}, which isn't one of {', '.join(SENSITIVITY)}: "
+             "using engineering")
         sensitivity = "engineering"
     thresholds = SENSITIVITY[sensitivity]
 
@@ -229,7 +236,8 @@ def main() -> int:
                        create=bool(results or errors))
     except (subprocess.CalledProcessError, FileNotFoundError) as e:
         # Fork PRs get a read-only token, so this 403s — expected, not a failure.
-        _log(f"could not post PR comment (likely a fork PR with a read-only token): {e}")
+        _log(f"couldn't post the report on the pull request ({e}). A pull request from a fork gets a "
+             "read-only token; the report is in the job summary.")
     return 0
 
 
@@ -255,14 +263,15 @@ def publish(local_images: Images, mode: str, repo: str | None, pr: str | None, h
                     links[path]["viewer"] = run_url
             note = None
             if run_url and any("viewer" in kinds for kinds in local_images.values()):
-                note = (f"🧊 Interactive 3D viewers (`viewer.html` per file) are in the `{ARTIFACT_NAME}` artifact "
-                        f"of the [workflow run]({run_url}).")
+                note = (f"3D viewers (`viewer.html` per file) are in the `{ARTIFACT_NAME}` download of the "
+                        f"[workflow run]({run_url}).")
             return links, note
         except (PublishError, subprocess.CalledProcessError, OSError) as e:
-            _log(f"could not publish images inline ({e}); they're in the run's artifact instead")
+            _log(f"couldn't put the pictures in the comment ({e}); they're in the run's "
+                 f"`{ARTIFACT_NAME}` download instead")
     where = f"[workflow run]({run_url})" if run_url else "workflow run"
-    return {}, (f"🖼 Before/after/difference images and an interactive 3D viewer for each file are attached "
-                f"to the {where} as the `{ARTIFACT_NAME}` artifact.")
+    return {}, (f"Before/after pictures and a 3D viewer for each file are in the `{ARTIFACT_NAME}` download "
+                f"of the {where}.")
 
 
 if __name__ == "__main__":

@@ -32,7 +32,9 @@ from OCP.GeomAbs import (
     GeomAbs_Cone,
     GeomAbs_Cylinder,
     GeomAbs_Plane,
+    GeomAbs_Line,
     GeomAbs_Sphere,
+    GeomAbs_SurfaceOfRevolution,
     GeomAbs_Torus,
 )
 from OCP.GeomAPI import GeomAPI_ProjectPointOnSurf
@@ -43,10 +45,9 @@ from OCP.TopExp import TopExp
 from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS, TopoDS_Shape
 from OCP.OCP.collections import IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as ShapeMap
-from scipy.spatial import cKDTree
 
 from theseus.diff import Finding, PreciseDiff
-from theseus.fmt import decimals_for, fmt_len, fmt_point
+from theseus.fmt import decimals_for, fmt_len, fmt_point, plain_len, plain_point
 from theseus.model import Model, skin_of
 
 KERNEL_PRECISION_MM = 1e-7  # OCCT's Precision::Confusion()
@@ -71,6 +72,9 @@ _POINT = re.compile(rb"CARTESIAN_POINT\s*\(\s*'[^']*'\s*,\s*\(([^)]*)\)")
 _UNCERTAINTY = re.compile(rb"UNCERTAINTY_MEASURE_WITH_UNIT\s*\(\s*LENGTH_MEASURE\s*\(\s*([-+.\dEe]+)\s*\)")
 
 
+_MIN_VALUES_AT_CAP = 3  # distinct values printed at the maximum digit count that show a writer cut them
+
+
 def _sig_digits(number: bytes) -> int:
     mantissa = re.split(rb"[eE]", number.strip().lstrip(b"+-"))[0].replace(b".", b"")
     return len(mantissa.lstrip(b"0")) or 1
@@ -91,9 +95,19 @@ def step_precision_mm(path: str, mm_per_unit: float) -> tuple[float, str]:
     coords = [c for pt in _POINT.findall(text) for c in pt.split(b",") if c.strip()]
     if coords:
         digits = max(_sig_digits(c) for c in coords)
-        # Only meaningful when the exporter evidently prints a fixed number of digits: a file
-        # of short round numbers ("20.") hasn't been truncated at all.
-        if digits >= 5:
+        # Only meaningful when the exporter evidently prints a fixed number of digits, i.e. it
+        # cut values short. A file of round numbers hasn't been cut at all, and a lone "100.01"
+        # is a dimension, not a truncation: judging the precision by the digits of the very value
+        # that changed would hide that change. A writer that cuts at N digits leaves many
+        # different values at exactly N digits (every arc, direction and curve parameter);
+        # beyond ~10 digits the limit is negligible either way.
+        # And a writer that cuts does so at every size: an arc point at 12.3457 and a direction at
+        # 0.707107 both end at the cap. Values that all sit at one order of magnitude (a box placed
+        # at x = 100000 is "1.00012E+05", "1.0003E+05", ...) are round numbers far from the origin,
+        # exact as written: reading them as cut would hide every change below 10 mm.
+        at_cap = {abs(float(c)) for c in coords if _sig_digits(c) == digits}
+        magnitudes = {math.floor(math.log10(v)) for v in at_cap if v > 0}
+        if digits >= 5 and ((len(at_cap) >= _MIN_VALUES_AT_CAP and len(magnitudes) >= 2) or digits >= 10):
             biggest = max(abs(float(c)) for c in coords) * mm_per_unit
             written = biggest * 10.0 ** (1 - digits)
             if written > limit:
@@ -144,6 +158,7 @@ class Face:
     radius2: float = 0.0  # torus minor radius / cone half-angle (radians)
 
     extent: float = 0.0  # bounding-box diagonal: how far a tilt moves the face's far edge
+    concave: bool | None = None  # cylinder/cone: a bore's wall (cached; see _is_bore)
 
     @property
     def size(self) -> float:
@@ -243,7 +258,42 @@ def _describe_face(face) -> Face:
         out.axis = _canonical_dir(_vec(tor.Axis().Direction()))
         out.origin = _vec(tor.Location())
         out.radius, out.radius2 = tor.MajorRadius(), tor.MinorRadius()
+    elif kind == GeomAbs_SurfaceOfRevolution:
+        _revolved_line(adaptor, out)
     return out
+
+
+_COAXIAL = 1e-9  # radians: a revolved line this parallel to its axis sweeps a cylinder
+
+
+def _revolved_line(adaptor, out: Face) -> None:
+    """A straight line swept round an axis is a cylinder (parallel to the axis) or a cone (meeting it).
+    IGES writes holes this way: without this, a widened hole reads as a curved surface off by 1 mm."""
+    curve = adaptor.BasisCurve()
+    if curve.GetType() != GeomAbs_Line:
+        return
+    ax = adaptor.AxeOfRevolution()
+    axis, loc = _vec(ax.Direction()), _vec(ax.Location())
+    line = curve.Line()
+    d, p = _vec(line.Direction()), _vec(line.Location())
+    radial = (p - loc) - np.dot(p - loc, axis) * axis
+    if math.acos(min(1.0, abs(float(np.dot(d, axis))))) < _COAXIAL:
+        out.type = "cylinder"
+        out.axis = _canonical_dir(axis)
+        out.origin = loc - np.dot(loc, out.axis) * out.axis
+        out.radius = float(np.linalg.norm(radial))
+        return
+    # A cone only if the line crosses the axis (coplanar with it); otherwise it's a hyperboloid.
+    normal = np.cross(axis, d)
+    if np.linalg.norm(normal) < 1e-12 or abs(float(np.dot(p - loc, normal / np.linalg.norm(normal)))) > 1e-7 * max(
+            1.0, float(np.linalg.norm(p - loc))):
+        return
+    along = float(np.dot(d, axis))
+    t = -float(np.dot(radial, d - along * axis)) / float(np.dot(d - along * axis, d - along * axis))
+    out.type = "cone"
+    out.axis = _canonical_dir(axis)
+    out.origin = p + t * d  # the apex
+    out.radius2 = math.acos(min(1.0, abs(along)))
 
 
 # --- comparing a matched pair ----------------------------------------------------------
@@ -279,6 +329,27 @@ def _surface_changes(a: Face, b: Face) -> list[tuple[str, float]]:
         out.append(("radius", b.radius - a.radius))
         out.append(("centre", float(np.linalg.norm(b.origin - a.origin))))
     return out
+
+
+def _is_bore(f: Face) -> bool | None:
+    """Whether a cylinder or cone faces its axis (a hole's wall) rather than away from it (a boss's)."""
+    if f.type not in ("cylinder", "cone") or f.axis is None:
+        return None
+    if f.concave is None:
+        from theseus.diff.features import _is_concave
+
+        try:
+            f.concave = _is_concave(f)
+        except Exception:  # noqa: BLE001 — unknown: no grounds to keep the faces apart
+            return None
+    return f.concave
+
+
+def _sides_differ(a: Face, b: Face) -> bool:
+    """A boss's wall and a hole's wall on the same circle are two different faces, not one surface
+    that stayed: the material is on opposite sides (a boss replaced by a hole at the same spot)."""
+    x, y = _is_bore(a), _is_bore(b)
+    return x is not None and y is not None and x != y
 
 
 def _surface_distance(a: Face, b: Face) -> float:
@@ -359,6 +430,8 @@ def _change_text(a: Face, b: Face, changes: list[tuple[str, float]], floor: floa
 
 def _match(old: list[Face], new: list[Face]) -> tuple[list[tuple[int, int]], list[int], list[int]]:
     """Greedy one-to-one matching of faces of the same type, cheapest first."""
+    from scipy.spatial import cKDTree  # imported here: textconv only needs _describe_face, and scipy is slow to load
+
     candidates = []
     for kind in {f.type for f in new}:
         old_idx = [i for i, f in enumerate(old) if f.type == kind]
@@ -378,6 +451,8 @@ def _match(old: list[Face], new: list[Face]) -> tuple[list[tuple[int, int]], lis
                 # Likewise a round face turned far off its own axis: it's a different hole.
                 if a.type != "plane" and a.axis is not None and b.axis is not None \
                         and _angle(a.axis, b.axis) > _MAX_SAME_FACE_TILT:
+                    continue
+                if _sides_differ(a, b):
                     continue
                 cost = dist + _surface_distance(a, b) + abs(a.area - b.area) / (4 * max(a.size, b.size, 1e-9))
                 candidates.append((cost, old_idx[hit], j))
@@ -407,6 +482,8 @@ def _vertices(shape) -> tuple[np.ndarray, np.ndarray]:
 
 def _vertex_findings(old_shape, new_shape, floor: float) -> list[Finding]:
     """Vertices with no counterpart within tolerance — a safety net under the face matching."""
+    from scipy.spatial import cKDTree
+
     (op, ot), (np_, nt) = _vertices(old_shape), _vertices(new_shape)
     if not len(op) or not len(np_):
         return []
@@ -433,7 +510,23 @@ def _vertex_findings(old_shape, new_shape, floor: float) -> list[Finding]:
         return []
     return [Finding(f"{count} vert{'ex' if count == 1 else 'ices'} moved, added or removed — "
                     f"largest {fmt_len(worst)} at {fmt_point(worst_at)}", worst, tuple(map(float, worst_at)),
-                    "vertices")]
+                    "vertices",
+                    plain=f"{count} corner{'' if count == 1 else 's'} moved, added or removed — "
+                          f"up to {plain_len(worst)} near {plain_point(worst_at)}", feature="vertices")]
+
+
+def _worded(face_findings: list, old_faces: list, new_faces: list, old_shape, new_shape, floor: float,
+            thorough: bool, frame=None) -> list[Finding]:
+    """The face findings with their plain wording (theseus.diff.plain); the technical wording stands
+    whatever happens there."""
+    try:
+        from theseus.diff import plain
+
+        if thorough:
+            return plain.describe(face_findings, old_faces, new_faces, old_shape, new_shape, floor, frame)
+        return plain.describe_cheap(face_findings, old_faces, new_faces, floor)
+    except Exception:  # noqa: BLE001 — wording only; the findings themselves must survive
+        return [f for f, _, _ in face_findings]
 
 def _counts(shape) -> dict[str, int]:
     return {name: len(_in_bodies(shape, kind)) for name, kind in
@@ -478,6 +571,8 @@ def gap_tolerance(floor: float) -> float:
 
 
 def _same_corners(a: Face, b: Face, floor: float) -> bool:
+    from scipy.spatial import cKDTree
+
     pa, pb = _vertices(a.face)[0], _vertices(b.face)[0]
     if len(pa) != len(pb) or not len(pa):
         return False
@@ -487,13 +582,74 @@ def _same_corners(a: Face, b: Face, floor: float) -> bool:
 def _same_surface(a: Face, b: Face, floor: float) -> bool:
     if a.type != b.type or a.type not in _ANALYTIC:
         return False
-    return _surface_distance(a, b) <= max(floor, KERNEL_PRECISION_MM)
+    return _surface_distance(a, b) <= max(floor, KERNEL_PRECISION_MM) and not _sides_differ(a, b)
+
+
+_SCALE_REL = 1e-6  # how evenly every size must have grown for a whole-part scale
+
+
+def _uniform_scale(old_shape, new_shape, old_faces: list[Face], new_faces: list[Face], floor: float) -> Finding | None:
+    """The new version is the old one scaled by one factor on every axis, and nothing else: every
+    vertex and every face lands exactly on the new one once scaled. Read face by face, that's a
+    longer X, a wider hole, a taller Z... and at 2x even a hole "removed" and another "added"."""
+    from scipy.spatial import cKDTree
+
+    src, dst = _vertices(old_shape)[0], _vertices(new_shape)[0]
+    if len(src) != len(dst) or len(src) < 4 or len(old_faces) != len(new_faces):
+        return None
+    lo_a, hi_a = src.min(axis=0), src.max(axis=0)
+    lo_b, hi_b = dst.min(axis=0), dst.max(axis=0)
+    da, db = hi_a - lo_a, hi_b - lo_b
+    used = da > 1e-9 * max(float(da.max()), 1e-9)
+    if not used.any() or (db[used] <= 0).any() or ((db > 1e-9 * max(float(db.max()), 1e-9)) != used).any():
+        return None
+    ratios = db[used] / da[used]
+    k = float(ratios.mean())
+    if not np.allclose(ratios, k, rtol=_SCALE_REL, atol=0):
+        return None
+    size = float(np.linalg.norm(db))
+    tol = max(10 * floor, _SCALE_REL * size, KERNEL_PRECISION_MM)
+    if abs(k - 1.0) * size <= 10 * tol:
+        return None  # too slight to tell from an edit of the ends
+    t = lo_b - k * lo_a
+    mapped = src * k + t
+    dist, idx = cKDTree(dst).query(mapped)
+    if float(dist.max()) > tol or len(set(idx.tolist())) != len(idx):
+        return None
+    # Every face scaled with it: same kind, k² the area, k times the radius, centre where it maps to.
+    tree = cKDTree(np.array([f.centroid for f in new_faces]))
+    taken = set()
+    for f in old_faces:
+        hits = tree.query_ball_point(f.centroid * k + t, tol + _SCALE_REL * size)
+        match = next((j for j in hits if j not in taken and new_faces[j].type == f.type
+                      and abs(new_faces[j].area - k * k * f.area) <= max(1e-6 * k * k * f.area, tol * tol)
+                      and abs(new_faces[j].radius - k * f.radius) <= tol
+                      and abs(new_faces[j].radius2 - (f.radius2 if f.type == "cone" else k * f.radius2)) <= tol), None)
+        if match is None:
+            return None
+        taken.add(match)
+    from theseus.fmt import num, plain_point
+
+    centre = t / (1.0 - k)  # the point that stayed put
+    step = float(np.abs(db - da)[used].min())
+    dims_a = " × ".join(num(x, step) for x in da)
+    dims_b = " × ".join(num(x, step) for x in db)
+    factor = num(k, decimals=4)
+    shift = float(np.linalg.norm(mapped - src, axis=1).max())
+    return Finding(f"uniformly scaled ×{k:.6g} about {fmt_point(centre)}: {' × '.join(f'{x:.3f}' for x in da)} → "
+                   f"{' × '.join(f'{x:.3f}' for x in db)} mm (every vertex and face matches once scaled)",
+                   shift, tuple(map(float, (lo_b + hi_b) / 2)), "surface",
+                   plain=f"part scaled ×{factor} (the same on every axis, every feature with it): "
+                         f"{dims_a} → {dims_b} mm, about {plain_point(centre)}",
+                   feature="size")
 
 
 def compare_breps(old: Model, new: Model, min_floor: float = 0.0, name_features: bool = True,
-                  coarse: bool = False) -> PreciseDiff:
+                  coarse: bool = False, frame=None) -> PreciseDiff:
     """min_floor: a coarser detection limit imposed by the caller (the residual of an alignment).
     name_features: off when only `identical` matters, which doesn't depend on the wording.
+    frame: the rotation `old` was turned by to line it up with `new` (theseus.diff.align), so the
+    wording can name directions in the part's own axes ("got 20 mm longer in its own X").
     coarse: sample free-form faces sparsely, for a first look that may be thrown away (see
     theseus.analyze). It can miss a small local deviation, so it's never the reported result."""
     floor, floor_note = detection_limit(old, new)
@@ -501,6 +657,10 @@ def compare_breps(old: Model, new: Model, min_floor: float = 0.0, name_features:
         floor, floor_note = min_floor, f"how exactly the versions could be aligned ({fmt_len(min_floor)})"
     old_faces = [_describe_face(TopoDS.Face(f)) for f in _in_bodies(old.shape, TopAbs_FACE)]
     new_faces = [_describe_face(TopoDS.Face(f)) for f in _in_bodies(new.shape, TopAbs_FACE)]
+    scaled = _uniform_scale(old.shape, new.shape, old_faces, new_faces, floor)
+    if scaled is not None:
+        return PreciseDiff("exact B-rep", floor, floor_note, identical=False, max_deviation_mm=scaled.magnitude_mm,
+                           findings=[scaled])
     pairs, removed, added = _match(old_faces, new_faces)
 
     # (finding, old face index or None, new face index or None): a feature found below can account
@@ -526,7 +686,9 @@ def compare_breps(old: Model, new: Model, min_floor: float = 0.0, name_features:
             if dev > floor:
                 face_findings.append((Finding(
                     f"{b.describe()} deviates by up to {fmt_len(dev)}" + (f" at {fmt_point(where)}" if where is not None else ""),
-                    dev, tuple(map(float, where)) if where is not None else None), i, j))
+                    dev, tuple(map(float, where)) if where is not None else None,
+                    plain=f"a curved surface is up to {plain_len(dev)} off near "
+                          f"{plain_point(where if where is not None else b.centroid)}", feature="face"), i, j))
                 continue
         # Same surface and the same corners: the centroid and area integrals of a trimmed spline
         # just aren't that exact. Nothing moved.
@@ -583,16 +745,34 @@ def compare_breps(old: Model, new: Model, min_floor: float = 0.0, name_features:
         unrecognised notch leaves the notch's new face still to report."""
         return (i is None or i in used_old) and (j is None or j in used_new)
 
-    findings += [f for f, i, j in face_findings if not accounted(i, j)]
+    remaining = [(f, i, j) for f, i, j in face_findings if not accounted(i, j)]
+    findings += _worded(remaining, old_faces, new_faces, old.shape, new.shape, floor,
+                        thorough=name_features and not coarse, frame=frame)
+    try:
+        from theseus.diff.plain import replaced
+
+        findings = replaced(findings)
+    except Exception:  # noqa: BLE001 — wording only: both findings stand on their own
+        pass
     retrimmed = [(shift, b) for shift, b, i, j in retrimmed if not accounted(i, j)]
+    summaries = []
     if retrimmed:
         shift, face = max(retrimmed, key=lambda t: t[0])
-        findings.append(Finding(
-            f"{len(retrimmed)} face{'s' if len(retrimmed) > 1 else ''} with unchanged surfaces re-trimmed by "
+        n = len(retrimmed)
+        summaries.append(Finding(
+            f"{n} face{'s' if n > 1 else ''} with unchanged surfaces re-trimmed by "
             f"neighbouring changes (largest boundary shift {fmt_len(shift)}, {face.describe()})",
             shift, tuple(map(float, face.centroid)), "retrim",
+            plain=f"{n} neighbouring surface{'s' if n > 1 else ''} trimmed to fit (no change of {'their' if n > 1 else 'its'} own)",
         ))
-    findings += _vertex_findings(old.shape, new.shape, floor)
+    summaries += _vertex_findings(old.shape, new.shape, floor)
+    # Corners dragged along and faces re-trimmed are consequences of the changes above, never changes
+    # of their own. With nothing above them, they are the only evidence of a change, and say so.
+    for f in summaries:
+        f.side_effect = bool(findings)
+        if f.kind == "vertices" and f.side_effect:
+            f.plain = f.plain.split(" — ")[0].replace("moved, added or removed", "moved along with the change")
+    findings += summaries
 
     notes = []
     old_counts, new_counts = _counts(old.shape), _counts(new.shape)

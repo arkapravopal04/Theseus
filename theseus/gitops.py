@@ -29,6 +29,15 @@ def _git(*args: str, input: bytes | None = None) -> bytes:
     return subprocess.run(["git", *args], input=input, capture_output=True, check=True).stdout
 
 
+def is_revision(rev: str, root: str | None = None) -> bool:
+    """True when `rev` names a commit (branch, tag, sha, HEAD~2...) in the repository at root."""
+    if rev.startswith("-"):
+        return False
+    r = subprocess.run(["git", *(["-C", root] if root else []), "rev-parse", "--verify", "--quiet",
+                        rev + "^{commit}"], capture_output=True)
+    return r.returncode == 0
+
+
 def merge_base(a: str, b: str) -> str:
     """The commit a branch forked from. Diffing against it (not the base branch's tip) keeps
     changes that landed on the base branch meanwhile out of the PR's report."""

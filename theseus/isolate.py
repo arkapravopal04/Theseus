@@ -89,13 +89,53 @@ def run_with_timeout(cmd: list[str], timeout: float, env: dict | None = None) ->
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
 
 
+class _watch:
+    """Calls on_text(result) as soon as the worker has saved the analysis, while it goes on to draw
+    the images: the text answer shouldn't wait for the pictures."""
+
+    def __init__(self, path: str, on_text):
+        import threading
+
+        self.path, self.on_text, self.called = path, on_text, False
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _fire(self, result: dict) -> None:
+        with self._lock:
+            if self.called:
+                return
+            self.called = True
+        self.on_text(result)
+
+    def _run(self) -> None:
+        while not self._stop.wait(0.1):
+            if not os.path.isdir(os.path.dirname(self.path)):
+                return  # the run is over (it failed before saving anything)
+            if os.path.exists(self.path):
+                try:
+                    with open(self.path, encoding="utf-8") as f:
+                        self._fire(json.load(f))
+                except (OSError, ValueError):
+                    continue
+                return
+
+    def finish(self, result: dict) -> None:
+        self._stop.set()
+        self._thread.join(timeout=5)
+        self._fire(result)
+
+
 def analyze_isolated(
     old_path: str | None, new_path: str | None, timeout: float = DEFAULT_TIMEOUT_S, assume_units: str | None = None,
-    image_dir: str | None = None, title: str | None = None,
+    image_dir: str | None = None, title: str | None = None, views: bool = False, on_text=None,
 ) -> dict:
     """theseus.analyze.analyze_pair (plus render_images), run in a child process with a timeout.
     A crash or hang while loading comes back as an error on each version rather than taking this
-    process down; one while drawing images keeps the analysis and loses only the pictures."""
+    process down; one while drawing images keeps the analysis and loses only the pictures.
+    views: also draw the (slow) standard-views sheet. on_text(result): called once with the
+    analysis as soon as it exists, before the images are drawn."""
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(p for p in (_PACKAGE_PARENT, env.get("PYTHONPATH")) if p)
 
@@ -106,6 +146,9 @@ def analyze_isolated(
                             ("--title", title)):
             if value:
                 cmd += [flag, value]
+        if views and image_dir:
+            cmd.append("--views")
+        watcher = _watch(out, on_text) if on_text and image_dir else None
         try:
             proc = run_with_timeout(cmd, timeout, env)
         except subprocess.TimeoutExpired:
@@ -126,4 +169,9 @@ def analyze_isolated(
             return _failure(f"loader failed: {reason}", old_path, new_path)
 
         with open(out, encoding="utf-8") as f:
-            return json.load(f)
+            result = json.load(f)
+        if on_text and watcher is None:
+            on_text(result)
+        elif watcher is not None:
+            watcher.finish(result)
+        return result

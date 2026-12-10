@@ -1,6 +1,7 @@
 """The commands for engineers' own machines: compare, diff, app, setup git/github, textconv."""
 
 import json
+import re
 import os
 import subprocess
 import sys
@@ -40,6 +41,10 @@ def repo(tmp_path, monkeypatch):
     root = tmp_path / "repo"
     root.mkdir()
     git("init", "-q", "-b", "main", cwd=root)
+    # A name/email in this throwaway repo only, like most users have (CI runners have none):
+    # setup git turns the textconv cache on only when git can sign the cache notes.
+    for key, value in (("user.name", "t"), ("user.email", "t@example.com")):
+        subprocess.run(["git", "config", key, value], cwd=root, check=True)
     write_step(plate(hole_r=4.0), str(root / "PART.STEP"))
     git("add", ".", cwd=root)
     git("commit", "-qm", "v1", cwd=root)
@@ -66,21 +71,23 @@ def test_textconv_shows_a_2_micron_hole_change_as_one_face_line(tmp_path):
     old, new = summary(a).splitlines(), summary(b).splitlines()
     faces = old.index("faces:")
     changed = [(o, n) for o, n in zip(old[faces:], new[faces:]) if o != n]
-    assert changed == [("  cylinder along Z Ø8.000000 at (50.000000, 25.000000)",
-                        "  cylinder along Z Ø8.002000 at (50.000000, 25.000000)")]
+    assert changed == [("  cylinder along Z Ø8 at (50, 25)", "  cylinder along Z Ø8.002 at (50, 25)")]
 
 
 def test_textconv_of_a_mesh_and_of_a_non_cad_file(tmp_path):
     text = summary(fixture("cube20.stl"))
-    assert "triangles: 12" in text and "geometry fingerprint:" in text
+    assert "triangles: 12, vertices: 8 (fingerprint " in text
     junk = tmp_path / "notes.step"
     junk.write_text("not a step file")
-    assert summary(str(junk)).startswith("theseus: couldn't read this file as CAD")
+    assert summary(str(junk)).startswith("theseus: can't read notes.step as CAD")
+    assert str(tmp_path) not in summary(str(junk))  # the file's name, not its temp path
 
 
 def test_textconv_command_prints_utf8(capsysbinary):
     assert main(["textconv", fixture("cube20.step")]) == EXIT_OK
-    assert "volume: 8000.000000 mm³" in capsysbinary.readouterr().out.decode("utf-8")
+    text = capsysbinary.readouterr().out.decode("utf-8")
+    assert "volume: 8000 mm³" in text and "size: 20 × 20 × 20 mm" in text
+    assert not re.search(r"\d\.\d{4,}|-0(?![.\d])", text)  # no float noise, no "-0"
 
 
 # --- setup git / github -----------------------------------------------------------------------
@@ -89,8 +96,8 @@ def test_setup_git_makes_git_diff_show_the_change(repo):
     assert main(["setup", "git"]) == EXIT_OK
     write_step(plate(hole_r=4.002), str(repo / "PART.STEP"))
     diff = git("diff", "PART.STEP", cwd=repo)
-    assert "-  cylinder along Z Ø8.000000 at (50.000000, 25.000000)" in diff
-    assert "+  cylinder along Z Ø8.004000 at (50.000000, 25.000000)" in diff
+    assert "-  cylinder along Z Ø8 at (50, 25)" in diff
+    assert "+  cylinder along Z Ø8.004 at (50, 25)" in diff
     assert "ISO-10303" not in diff  # the summary, not the raw STEP text
 
 
@@ -147,9 +154,10 @@ def test_diff_reports_working_tree_changes_and_new_files(repo, tmp_path, capsys)
     out = tmp_path / "out"
     assert main(["diff", "--no-open", "--no-images", "--out", str(out)]) == EXIT_OK
     printed = capsys.readouterr().out
-    assert "PART.STEP: changed, largest 0.500 mm" in printed and "cad/new_part.stl: new" in printed
+    assert "PART.STEP: 1 change — hole moved 0.5 mm in +X: (50, 25) → (50.5, 25)" in printed
+    assert "cad/new_part.stl: new file — 20 × 20 × 20 mm" in printed
     page = (out / "report.html").read_text(encoding="utf-8")
-    assert "working tree" in page and "cad/new_part.stl" in page and "→ (50.500, 25.000)" in page
+    assert "working tree" in page and "cad/new_part.stl" in page and "→ (50.5, 25)" in page
 
 
 def test_diff_between_two_commits(repo, tmp_path):
@@ -160,13 +168,13 @@ def test_diff_between_two_commits(repo, tmp_path):
     out = tmp_path / "out"
     assert main(["diff", "HEAD~2", "HEAD", "--no-open", "--no-images", "--out", str(out)]) == EXIT_OK
     page = (out / "report.html").read_text(encoding="utf-8")
-    assert "Bracket.STEP" in page and "renamed from <code>PART.STEP</code>" in page and "Ø8.000 → 9.000" in page
+    assert "Bracket.STEP" in page and "renamed from <code>PART.STEP</code>" in page and "Ø8 → Ø9 mm" in page
 
 
 def test_diff_with_nothing_changed(repo, tmp_path, capsys):
     assert main(["diff", "--no-open", "--out", str(tmp_path / "out")]) == EXIT_OK
-    assert "no CAD file changes found" in capsys.readouterr().out
-    assert "No CAD file changes to report" in (tmp_path / "out" / "report.html").read_text(encoding="utf-8")
+    assert "no CAD files changed" in capsys.readouterr().out
+    assert "No CAD files changed" in (tmp_path / "out" / "report.html").read_text(encoding="utf-8")
 
 
 # --- compare ----------------------------------------------------------------------------------
@@ -178,9 +186,11 @@ def test_compare_writes_an_html_report_with_images(tmp_path, monkeypatch):
     assert main(["compare", fixture("cube20.step"), fixture("bracket_fillets.step"), "--out", str(out)]) == EXIT_OK
     page = (out / "report.html").read_text(encoding="utf-8")
     assert "<table>" in page and 'class="badge changed"' in page and f"theseus {theseus.__version__}" in page
-    for name in ("before.png", "after.png", "diff.png", "views.png", "viewer.html"):
+    for name in ("before.png", "after.png", "diff.png", "viewer.html"):
         assert f'href="bracket_fillets.step/{name}"' in page
         assert (out / "bracket_fillets.step" / name).exists()
+    assert not (out / "bracket_fillets.step" / "views.png").exists()  # slow; only with --views
+    assert "Compared on this computer" not in page and "Rotate it in 3D" in page
     assert opened == [(out / "report.html").resolve().as_uri()]
 
 
@@ -201,9 +211,10 @@ def test_version_and_help(capsys):
     with pytest.raises(SystemExit) as e:
         main(["--version"])
     assert e.value.code == 0 and capsys.readouterr().out.strip() == f"theseus {theseus.__version__}"
-    assert main([]) == EXIT_OK
+    with pytest.raises(SystemExit):
+        main(["--help"])
     help_text = capsys.readouterr().out
-    for command in ("app", "compare", "diff", "setup", "textconv"):
+    for command in ("app", "compare", "diff", "setup"):
         assert f"    {command}" in help_text
 
 
@@ -252,7 +263,8 @@ def test_app_compares_dropped_files_and_deletes_them(app):
     request = urllib.request.Request(app.url + "compare", data=body, headers={"Content-Type": content_type})
     with urllib.request.urlopen(request) as r:
         data = json.load(r)
-    assert data["summary"][0].startswith("bracket_fillets.step: changed")
+    assert re.match(r"bracket_fillets\.step: \d+ changes — ", data["summary"][0]), data["summary"]
+    assert b"Technical wording" in page
     host = app.url.split(f"/{app.token}/")[0]
     status, report = _get(host + data["report"])
     assert status == 200 and b"cube20.step \xe2\x86\x92 bracket_fillets.step" in report
@@ -261,6 +273,11 @@ def test_app_compares_dropped_files_and_deletes_them(app):
 
     uploads = os.path.join(app.workdir, "uploads")
     assert not os.path.exists(uploads) or not os.listdir(uploads)  # nothing dropped is kept
+
+    request = urllib.request.Request(app.url + "compare?technical=1", data=body, headers={"Content-Type": content_type})
+    with urllib.request.urlopen(request) as r:
+        data = json.load(r)
+    assert data["summary"][0].startswith("bracket_fillets.step: changed, largest")
 
 
 def test_app_needs_the_token_and_stays_in_its_folder(app):
@@ -280,3 +297,15 @@ def test_app_rejects_an_empty_drop(app):
     with pytest.raises(urllib.error.HTTPError) as e:
         urllib.request.urlopen(request)
     assert e.value.code == 400
+
+
+def test_error_messages_are_plain_and_give_the_next_step(tmp_path):
+    from theseus.compare import explain_load_error, precise_error_text
+
+    f = tmp_path / "x.sldprt"
+    f.write_bytes(b"hello")
+    msg = explain_load_error("whatever is not a recognised CAD file", str(f), "x.sldprt", "old")
+    assert "SolidWorks" in msg and "STEP" in msg and "recognised" not in msg and msg.startswith("x.sldprt (old version)")
+    plain = precise_error_text("a.step", "precise comparison failed: ValueError: boom")
+    assert "showing size and volume only" in plain and "report it" in plain and "metrics" not in plain
+    assert precise_error_text("a.step", "precise comparison failed: ValueError: boom", True).endswith("showing metrics only")

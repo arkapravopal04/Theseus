@@ -53,9 +53,10 @@ def analyze(old_path, new_path) -> dict:
     return analyze_models(load_model(str(old_path)), load_model(str(new_path)))
 
 
-def report(old_path, new_path, sensitivity="engineering") -> str:
+def report(old_path, new_path, sensitivity="engineering", technical=False) -> str:
     r = analyze(old_path, new_path)
-    return diff_one_file("part", r["old"], r["new"], SENSITIVITY[sensitivity], precise=r["precise"])
+    return diff_one_file("part", r["old"], r["new"], SENSITIVITY[sensitivity], precise=r["precise"],
+                         technical=technical)
 
 
 @pytest.fixture(scope="module")
@@ -82,7 +83,11 @@ def test_face_offset_ladder(tmp_path, base, offset_mm, grade):
     assert fmt_len(offset_mm, signed=True) in top["what"]
     section = report(base, new)
     assert ("(changed)" in section) == (grade == "changed")
-    assert ("micro-change only" in section) == (grade == "micro")
+    assert ("— tiny change" in section) == (grade == "micro")
+    new_length = f"{200 + offset_mm:.4f}".rstrip("0").rstrip(".")
+    assert f"part got {offset_mm:g} mm longer in X (200 → {new_length} mm)" in section
+    technical = report(base, new, technical=True)
+    assert ("micro-change only" in technical) == (grade == "micro")
 
 
 def test_200mm_part_with_019mm_face_offset_is_changed(tmp_path, base):
@@ -91,19 +96,26 @@ def test_200mm_part_with_019mm_face_offset_is_changed(tmp_path, base):
     new = write_step(plate(length=200.19), tmp_path / "new.step")
     section = report(base, new)
     assert "(changed)" in section
-    assert "plane x = 200.000 → 200.190" in section
+    assert "part got 0.19 mm longer in X (200 → 200.19 mm)" in section
+    assert "plane x = 200.000 → 200.190" in report(base, new, technical=True)
 
 
 def test_any_change_is_a_change_at_exact_sensitivity(tmp_path, base):
     new = write_step(plate(length=200.0001), tmp_path / "new.step")
-    assert "micro-change only" in report(base, new, "engineering")
-    assert "(changed)" in report(base, new, "exact")
+    assert "— tiny change" in report(base, new, "engineering")
+    assert "micro-change only" in report(base, new, "engineering", technical=True)
+    exact = report(base, new, "exact")
+    assert "(changed)" in exact and "tiny" not in exact.split("\n")[0]
+    assert "part got 0.0001 mm longer in X" in exact
+    assert "(changed)" in report(base, new, "exact", technical=True)
 
 
 def test_sensitivity_presets(tmp_path, base):
     new = write_step(plate(length=200.005), tmp_path / "new.step")  # 5 µm
-    assert "micro-change only" in report(base, new, "engineering")  # threshold 10 µm
+    assert "— tiny change" in report(base, new, "engineering")  # threshold 10 µm
+    assert "micro-change only" in report(base, new, "engineering", technical=True)
     assert "(changed)" in report(base, new, "fine")  # threshold 1 µm
+    assert "(changed)" in report(base, new, "fine", technical=True)
 
 
 def test_hole_diameter_change_of_2_microns(tmp_path, base):
@@ -134,28 +146,35 @@ def test_the_changed_hole_leads_the_report(tmp_path, base):
     r = analyze(base, new)
     assert [f["kind"] for f in r["precise"]["findings"]][-2:] == ["vertices", "retrim"]
     section = file_section("part", r["old"], r["new"], precise=r["precise"])
-    assert section.headline.startswith("through hole along Z Ø8.000 → 8.500")
+    assert section.headline.startswith("1 change — through hole at (50, 25) got wider: Ø8 → Ø8.5 mm")
     assert section.largest_mm == pytest.approx(0.75, abs=1e-6)  # still the true largest difference
+    technical = file_section("part", r["old"], r["new"], precise=r["precise"], technical=True)
+    assert technical.headline.startswith("through hole along Z Ø8.000 → 8.500")
+    assert technical.largest_mm == pytest.approx(0.75, abs=1e-6)
 
 
 def test_tiny_rotation(tmp_path, base):
     new = write_step(rotated(plate(), 0.01), tmp_path / "new.step")
     precise = analyze(base, new)["precise"]
-    assert any("tilted 0.01°" in f["what"] for f in precise["findings"])
-    assert precise["max_deviation_mm"] == pytest.approx(math.radians(0.01) * math.hypot(200, 50), rel=0.05)
+    # The whole part turned: that's the one finding, not every face "tilted 0.01°".
+    assert precise["motion"]["kind"] == "rotation"
+    assert abs(precise["motion"]["angle_deg"]) == pytest.approx(0.01, rel=1e-6)
+    assert precise["findings"] == []
 
 
 def test_reexport_is_identical(tmp_path, base):
     new = write_step(plate(), tmp_path / "new.step")  # same geometry, new timestamp in the header
     precise = analyze(base, new)["precise"]
     assert precise["identical"] and precise["method"] == "exact B-rep"
-    assert "identical (to within 0.1 nm" in report(base, new)
+    assert "— identical\n- The files differ, but the shape is the same" in report(base, new)
+    assert "identical (to within 0.1 nm" in report(base, new, technical=True)
 
 
 def test_byte_identical(tmp_path, base):
     precise = analyze(base, base)["precise"]
     assert precise["identical"] and precise["method"] == "byte-identical"
-    assert "identical (byte-for-byte)" in report(base, base)
+    assert "— identical\n- The two files are exactly the same, byte for byte." in report(base, base)
+    assert "identical (byte-for-byte)" in report(base, base, technical=True)
 
 
 def test_declared_precision_sets_the_limit(tmp_path, base):
@@ -177,10 +196,22 @@ def test_declared_precision_sets_the_limit(tmp_path, base):
 
 def test_written_digits_set_the_limit(tmp_path):
     path = tmp_path / "six_digits.step"
-    path.write_text("ISO-10303-21;\nDATA;\n#1 = CARTESIAN_POINT('',(123.456,0.,0.));\nENDSEC;\n", encoding="utf-8")
+    path.write_text("ISO-10303-21;\nDATA;\n#1 = CARTESIAN_POINT('',(123.456,0.707107,0.));\n"
+                    "#2 = CARTESIAN_POINT('',(41.6667,0.,0.));\nENDSEC;\n", encoding="utf-8")
     limit, why = step_precision_mm(str(path), 1.0)
     assert limit == pytest.approx(123.456e-5)
     assert "6 significant digits" in why
+
+
+def test_one_long_dimension_is_not_a_truncating_writer(tmp_path):
+    """A round part made 100.01 long has one 5-digit value: that's the dimension, not the
+    writer's precision, so a 0.01 mm change must stay visible."""
+    path = tmp_path / "round.step"
+    path.write_text("ISO-10303-21;\nDATA;\n#1 = CARTESIAN_POINT('',(100.01,0.,0.));\n"
+                    "#2 = CARTESIAN_POINT('',(100.01,50.,20.));\nENDSEC;\n", encoding="utf-8")
+    limit, why = step_precision_mm(str(path), 1.0)
+    assert limit < 1e-6
+    assert "kernel" in why
 
 
 def test_inch_declared_precision_is_converted(tmp_path):
@@ -209,7 +240,9 @@ def test_mesh_vertex_moved_one_micron(tmp_path):
     assert precise["method"] == "mesh vertices (same triangulation)"
     assert precise["max_deviation_mm"] == pytest.approx(0.001, rel=1e-3)  # float32 storage
     assert precise["findings"][0]["what"].startswith("surfaces differ by up to 1.0 µm")
-    assert "micro-change only" in report(tmp_path / "old.stl", tmp_path / "new.stl")
+    section = report(tmp_path / "old.stl", tmp_path / "new.stl")
+    assert "— tiny change" in section and "up to 0.001 mm off" in section
+    assert "micro-change only" in report(tmp_path / "old.stl", tmp_path / "new.stl", technical=True)
 
 
 def test_retriangulated_flat_mesh_is_identical(tmp_path):

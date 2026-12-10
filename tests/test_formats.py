@@ -187,7 +187,7 @@ def test_compiled_object_file_is_not_cad(tmp_path):
     path = tmp_path / "main.obj"
     path.write_bytes(b"\x4c\x01\x03\x00" + bytes(200))  # COFF header, not Wavefront OBJ
     assert detect(str(path)) is None
-    with pytest.raises(LoadError, match="not a recognised CAD file"):
+    with pytest.raises(LoadError, match="isn't a CAD format"):
         load_model(str(path))
 
 
@@ -238,3 +238,190 @@ def test_paths_filter_matches_any_case():
         # fnmatch understands the same [xX] classes GitHub's filter does
         assert any(fnmatch.fnmatchcase(name, g.replace("**", "*")) for g in globs), name
     assert not any(fnmatch.fnmatchcase("notes.txt", g.replace("**", "*")) for g in globs)
+
+
+# --- plain-words errors ---
+
+@pytest.mark.parametrize("name, app", [("part.sldprt", "SolidWorks"), ("a.SLDASM", "SolidWorks"),
+                                       ("x.ipt", "Inventor"), ("x.iam", "Inventor"), ("x.f3d", "Fusion"),
+                                       ("x.CATPart", "CATIA"), ("x.prt", "Creo"), ("x.dwg", "AutoCAD"),
+                                       ("x.skp", "SketchUp"), ("x.3dm", "Rhino"), ("x.par", "Solid Edge")])
+def test_native_cad_files_say_which_app_and_how_to_export(tmp_path, name, app):
+    p = tmp_path / name
+    p.write_bytes(b"\x00native cad\x00")
+    with pytest.raises(LoadError) as e:
+        load_model(str(p))
+    assert app in str(e.value) and "STEP" in str(e.value)
+
+
+def test_zip_archive_is_named(tmp_path):
+    import zipfile
+
+    p = tmp_path / "bundle.zip"
+    with zipfile.ZipFile(p, "w") as z:
+        z.writestr("a.txt", "x")
+    with pytest.raises(LoadError, match="zip archive"):
+        load_model(str(p))
+
+
+def test_folder_is_not_no_such_file(tmp_path):
+    with pytest.raises(LoadError, match="folder, not a file"):
+        load_model(str(tmp_path))
+
+
+def test_truncated_step_uses_plain_words_and_is_quiet(tmp_path, capfd):
+    data = open(os.path.join(os.path.dirname(__file__), "fixtures", "cube20.step"), "rb").read()
+    p = tmp_path / "cut.step"
+    p.write_bytes(data[:1500])
+    with pytest.raises(LoadError) as e:
+        load_model(str(p))
+    msg = str(e.value)
+    assert "incomplete or damaged" in msg and "re-export" in msg.lower() and "IFSelect" not in msg
+    captured = capfd.readouterr()
+    assert "StepFile" not in captured.out + captured.err
+
+
+def test_unreadable_reason_for_plain_text(tmp_path):
+    from theseus.formats import unreadable_reason
+
+    p = tmp_path / "notes.txt"
+    p.write_text("hello")
+    assert "isn't a CAD format" in unreadable_reason(str(p))
+
+
+# --- IGES surfaces, unit mix-ups between files, GLB scale (formats test pass, F1 and F6) ---------
+
+
+def _plate_with_hole():
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+    b = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 40, 30, 10).Shape()
+    c = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(20, 15, -1), gp_Dir(0, 0, 1)), 4, 12).Shape()
+    return BRepAlgoAPI_Cut(b, c).Shape()
+
+
+def _write_step(shape, path) -> str:
+    from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
+
+    w = STEPControl_Writer()
+    w.Transfer(shape, STEPControl_AsIs)
+    w.Write(str(path))
+    return str(path)
+
+
+def _write_iges(shape, path) -> str:
+    from OCP.IGESControl import IGESControl_Writer
+
+    w = IGESControl_Writer("MM", 0)  # 0: faces, not a solid — how most IGES files arrive
+    w.AddShape(shape)
+    w.Write(str(path))
+    return str(path)
+
+
+def test_iges_surfaces_are_sewn_into_a_solid(tmp_path):
+    m = metrics_of(_write_iges(_plate_with_hole(), tmp_path / "p.igs"))
+    assert m["solid_count"] == 1 and m["open_bodies"] == 0
+    assert m["volume_mm3"] == pytest.approx(40 * 30 * 10 - 3.141592653589793 * 16 * 10, rel=1e-6)
+
+
+def test_step_vs_iges_of_the_same_part_is_the_same_shape(tmp_path):
+    from theseus.analyze import analyze_pair
+
+    shape = _plate_with_hole()
+    r, _ = analyze_pair(_write_step(shape, tmp_path / "p.step"), _write_iges(shape, tmp_path / "p.igs"))
+    # Same geometry; at most the faces are divided differently (IGES splits the bore), never a change.
+    assert not [f for f in r["precise"]["findings"] if f["kind"] != "retrim"]
+    assert r["old"]["volume_mm3"] == pytest.approx(r["new"]["volume_mm3"], rel=1e-6)
+    assert not r["warnings"]
+
+
+def test_iges_surface_that_cant_close_says_so_and_is_not_an_assembly(tmp_path):
+    from theseus.analyze import analyze_pair
+
+    face = BRepBuilderAPI_MakeFace(gp_Pln(), 0, 10, 0, 10).Face()
+    m = load_model(_write_iges(face, tmp_path / "s.igs"))
+    assert any("stores surfaces, not a closed solid" in w for w in m.warnings)
+    r, _ = analyze_pair(_write_step(_plate_with_hole(), tmp_path / "p.step"), str(tmp_path / "s.igs"))
+    assert "assembly" not in [w["code"] for w in r["warnings"]]
+
+
+def _cube(path, size):
+    trimesh.creation.box((size, size, size)).export(str(path))
+    return str(path)
+
+
+def test_unit_mix_up_is_compared_after_rescaling(tmp_path):
+    from theseus.analyze import analyze_pair
+
+    r, _ = analyze_pair(_cube(tmp_path / "a.stl", 1), _cube(tmp_path / "b.stl", 25.4))
+    codes = [w["code"] for w in r["warnings"]]
+    assert codes[:2] == ["units_mismatch", "units_rescaled"]
+    assert r["precise"]["identical"] and not r["precise"]["findings"]  # no 25.4x "changes"
+    rescale = r["warnings"][1]
+    assert rescale["file"] == "old" and rescale["factor"] == pytest.approx(25.4)
+    assert "Comparing after rescaling" in rescale["message"] and "assumption" in rescale["message"]
+    # The files as read are still reported as they are: 1 mm and 25.4 mm.
+    assert r["old"]["bbox"][3] - r["old"]["bbox"][0] == pytest.approx(1)
+
+
+def test_units_flag_applies_to_the_file_the_warning_named(tmp_path):
+    """Two STLs a factor 25.4 apart: --units in reads the smaller one as inches; the bigger one is
+    already millimetres. Following the warning's advice must settle it, not repeat it."""
+    from theseus.analyze import analyze_pair
+
+    r, _ = analyze_pair(_cube(tmp_path / "a.stl", 1), _cube(tmp_path / "b.stl", 25.4), units="in")
+    assert not r["warnings"]
+    assert r["precise"]["identical"]
+    assert r["new"]["bbox"][3] - r["new"]["bbox"][0] == pytest.approx(25.4)
+    assert "other file only" in r["new"]["units_note"]
+
+
+def test_units_flag_still_applies_to_both_unitless_files_of_one_size(tmp_path):
+    from theseus.analyze import analyze_pair
+
+    r, _ = analyze_pair(_cube(tmp_path / "a.stl", 1), _cube(tmp_path / "b.stl", 1.5), units="in")
+    assert r["old"]["bbox"][3] - r["old"]["bbox"][0] == pytest.approx(25.4)
+    assert r["new"]["bbox"][3] - r["new"]["bbox"][0] == pytest.approx(38.1)
+
+
+def test_units_flag_reaches_a_3mf_that_declares_the_wrong_unit(tmp_path):
+    from theseus.analyze import analyze_pair
+
+    r, _ = analyze_pair(_cube(tmp_path / "a.3mf", 1), _cube(tmp_path / "b.3mf", 25.4), units="in")
+    assert not [w for w in r["warnings"] if w["code"] == "units_mismatch"]
+    assert r["precise"]["identical"]
+    assert "--units in" in r["old"]["units_note"]
+
+
+def test_3mf_unit_warning_doesnt_claim_the_file_has_no_unit(tmp_path):
+    from theseus.analyze import analyze_pair
+
+    r, _ = analyze_pair(_cube(tmp_path / "a.3mf", 1), _cube(tmp_path / "b.3mf", 25.4))
+    (w,) = [w for w in r["warnings"] if w["code"] == "units_mismatch"]
+    assert "says its numbers are millimetres" in w["message"] and "stores no unit" not in w["message"]
+
+
+def test_stl_against_inch_step_names_the_unitless_file(tmp_path):
+    from theseus.analyze import analyze_pair
+
+    stl = fixture("cube20.stl")
+    r, _ = analyze_pair(stl, fixture("cube20inch.step"))
+    (w,) = [w for w in r["warnings"] if w["code"] == "units_mismatch"]
+    assert "(STL) stores no unit" in w["message"] and "--units in" in w["message"]
+    r, _ = analyze_pair(stl, fixture("cube20inch.step"), units="in")
+    assert not r["warnings"] and r["precise"]["identical"]
+
+
+def test_glb_of_absurd_size_gets_a_units_hint(tmp_path):
+    from theseus.analyze import analyze_pair
+
+    a = trimesh.creation.box((40, 30, 10))  # 40 "units": a GLB says metres
+    a.export(str(tmp_path / "a.glb"))
+    r, _ = analyze_pair(str(tmp_path / "a.glb"), str(tmp_path / "a.glb"))
+    (w,) = [w for w in r["warnings"] if w["code"] == "glb_scale"]
+    assert "40 m" in w["message"] and "metres" in w["message"]
+    trimesh.creation.box((0.04, 0.03, 0.01)).export(str(tmp_path / "b.glb"))
+    r, _ = analyze_pair(str(tmp_path / "b.glb"), str(tmp_path / "b.glb"))
+    assert not r["warnings"]

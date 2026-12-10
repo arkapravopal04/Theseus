@@ -19,7 +19,9 @@ import math
 from dataclasses import dataclass
 
 import numpy as np
+from OCP.Bnd import Bnd_Box
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
+from OCP.BRepBndLib import BRepBndLib
 from OCP.BRepClass3d import BRepClass3d_SolidClassifier
 from OCP.gp import gp_Pnt, gp_Vec
 from OCP.OCP.collections import IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as ShapeMap
@@ -40,7 +42,7 @@ from theseus.diff.brep import (
     face_gap,
     gap_tolerance,
 )
-from theseus.fmt import decimals_for, fmt_len, fmt_point
+from theseus.fmt import decimals_for, fmt_len, fmt_point, num
 from theseus.model import skin_of
 
 _SAME = 1e-6  # mm: the least two faces can differ in axis and radius and be one surface
@@ -123,6 +125,11 @@ class Hole:
     cbore: tuple[float, float] | None = None  # counterbore (diameter, depth)
     csink_deg: float | None = None  # countersink full angle
     stepped: tuple[float, ...] = ()  # the other diameters, if more than a counterbore
+    lo: float = 0.0  # axial extent (along `axis`) of all its faces
+    hi: float = 0.0
+    closed_lo: bool | None = None  # material just past that end
+    closed_hi: bool | None = None
+    csink: tuple[float, float] | None = None  # countersink (diameter at the mouth, depth)
 
     def signature(self) -> tuple:
         return (self.kind, round(self.diameter, 5), round(self.depth or 0, 5), self.cbore and round(self.cbore[0], 5),
@@ -152,18 +159,29 @@ def _show(name: str, value: str) -> str:
 
 
 def _classifiers(solids: list) -> list:
-    """One per solid: loading walks the whole solid, so it's done once, not once per probe."""
+    """[bounding box, solid, classifier or None] per solid. Loading a classifier walks the whole
+    solid, so it's done once, and only for a solid some probe can be inside: the box lets a probe
+    skip every other one. In a file of hundreds of bodies, classifying each hole's ends against
+    every one of them is what took minutes."""
     out = []
     for solid in solids:
-        classifier = BRepClass3d_SolidClassifier()
-        classifier.Load(solid)
-        out.append(classifier)
+        box = Bnd_Box()
+        BRepBndLib.Add_s(solid, box)
+        box.Enlarge(1e-6)
+        out.append([box, solid, None])
     return out
 
 
 def _in_material(classifiers: list, point: np.ndarray) -> bool:
-    for classifier in classifiers:
-        classifier.Perform(gp_Pnt(*point), 1e-7)
+    p = gp_Pnt(*map(float, point))
+    for entry in classifiers:
+        box, solid, classifier = entry
+        if box.IsOut(p):
+            continue
+        if classifier is None:
+            classifier = entry[2] = BRepClass3d_SolidClassifier()
+            classifier.Load(solid)
+        classifier.Perform(p, 1e-7)
         if classifier.State() == TopAbs_IN:
             return True
     return False
@@ -188,6 +206,11 @@ def _hole_from_stack(stack: list[tuple[float, float, Face, list[int]]], solids: 
     cones = [s for s in stack if s[2].type == "cone"]
     open_cones = [s for s in cones if (s is stack[0] and closed_lo is False) or (s is stack[-1] and closed_hi is False)]
     csink = math.degrees(2 * open_cones[0][2].radius2) if open_cones else None
+    csink_size = None
+    if open_cones:
+        start, end, cone = open_cones[0][0], open_cones[0][1], open_cones[0][2]
+        apex = float(np.dot(cone.origin, axis))
+        csink_size = (2 * max(abs(start - apex), abs(end - apex)) * math.tan(cone.radius2), end - start)
 
     if closed_lo is None:
         kind, depth = "hole", None
@@ -209,7 +232,8 @@ def _hole_from_stack(stack: list[tuple[float, float, Face, list[int]]], solids: 
         kind = "countersunk " + kind
 
     return Hole(kind, 2 * narrow[2].radius, axis, origin, origin + (lo + hi) / 2 * axis,
-                {i for s in stack for i in s[3]}, depth, cbore, csink, stepped)
+                {i for s in stack for i in s[3]}, depth, cbore, csink, stepped, lo, hi, closed_lo, closed_hi,
+                csink_size)
 
 
 def find_holes(faces: list[Face], shape, floor: float = 0.0) -> list[Hole]:
@@ -377,6 +401,11 @@ def _hole_changes(a: Hole, b: Hole) -> list[tuple[str, float]]:
         out.append(("depth", b.depth - a.depth))
     if a.cbore and b.cbore:
         out += [("counterbore Ø", b.cbore[0] - a.cbore[0]), ("counterbore depth", b.cbore[1] - a.cbore[1])]
+    if a.csink and b.csink:
+        out.append(("countersink Ø", b.csink[0] - a.csink[0]))
+        if abs(b.csink_deg - a.csink_deg) > 1e-6:
+            # An angle isn't a length: its size is how far the cone's floor moved along the axis.
+            out.append(("countersink angle", b.csink[1] - a.csink[1]))
     return out
 
 
@@ -402,10 +431,134 @@ def _hole_text(a: Hole, b: Hole, changes: list[tuple[str, float]]) -> str:
             details.append(what)
         elif what == "axis":
             details.append(f"axis moved {fmt_len(m)}")
+        elif what == "countersink angle":
+            details.append(f"countersink {a.csink_deg:.2f}° → {b.csink_deg:.2f}° (depth {fmt_len(m, signed=True)})")
         else:
             details.append(f"{what} {fmt_len(m, signed=True)}")
     kind = a.kind if a.kind == b.kind else f"{a.kind} → {b.kind}"
     return " ".join([kind, *parts]) + (" — " + ", ".join(details) if details else "")
+
+
+def _hole_where(h: Hole, step: float | None = None) -> str:
+    """A hole along Z is placed as seen from above, '(50, 25)'. Any other hole by the 3D middle of its
+    axis, inside the material: '(0, 0, 50)' (a cross hole's '(0, 50)' would read as a point off the part)."""
+    from theseus.diff.plain import where
+
+    if _axis_name(h.axis) == "Z":
+        return where(h.origin, h.axis, step)
+    return where(h.centre, None, step)
+
+
+def _hole_at(h: Hole, step: float | None = None) -> str:
+    """'at (50, 25)', 'along X at (0, 0, 50)'."""
+    axis = _axis_name(h.axis)
+    if axis == "Z":
+        return f"at {_hole_where(h, step)}"
+    from theseus.diff.plain import direction
+
+    return f"along {axis or direction(h.axis)} at {_hole_where(h, step)}"
+
+
+def _through_length(h: Hole) -> float:
+    return h.hi - h.lo
+
+
+def _hole_plain(a: Hole, b: Hole, changes: list[tuple[str, float]]) -> str:
+    """'through hole at (50, 25) got wider: Ø8 → Ø10 mm', 'hole moved 20 mm in +X: (40, 25) → (60, 25)'."""
+    from theseus.diff.plain import moved
+    from theseus.fmt import num
+
+    here, at = _hole_where(a), _hole_at(a)
+    kind = a.kind
+    parts = []
+    for what, m in changes:
+        step = abs(m) or None
+        if what == "Ø":
+            parts.append(f"{kind} {at} got {'wider' if m > 0 else 'narrower'}: "
+                         f"Ø{num(a.diameter, step)} → Ø{num(b.diameter, step)} mm")
+        elif what == "depth":
+            parts.append(f"{kind} {at} got {'deeper' if m > 0 else 'shallower'}: "
+                         f"{num(a.depth, step)} → {num(b.depth, step)} mm")
+        elif what == "axis":
+            d = _line_offset(a.origin, b.origin, a.axis)
+            parts.append(f"hole moved {moved(d, step)}: {here} → {_hole_where(b, step)}")
+        elif what == "counterbore Ø":
+            parts.append(f"counterbore of hole {at} got {'wider' if m > 0 else 'narrower'}: "
+                         f"Ø{num(a.cbore[0], step)} → Ø{num(b.cbore[0], step)} mm")
+        elif what == "counterbore depth":
+            parts.append(f"counterbore of hole {at} got {'deeper' if m > 0 else 'shallower'}: "
+                         f"{num(a.cbore[1], step)} → {num(b.cbore[1], step)} mm")
+        elif what == "countersink Ø":
+            parts.append(f"countersink of hole {at} got {'wider' if m > 0 else 'narrower'}: "
+                         f"Ø{num(a.csink[0], step)} → Ø{num(b.csink[0], step)} mm")
+        elif what == "countersink angle":
+            same_mouth = not any(w == "countersink Ø" for w, _ in changes)
+            parts.append(f"countersink of hole {at}: angle {num(a.csink_deg, decimals=1)}° → {num(b.csink_deg, decimals=1)}°"
+                         + (f" (Ø{num(a.csink[0])} at the top unchanged)" if same_mouth else ""))
+        elif what.startswith("tilted"):
+            parts.append(f"{kind} {at} {what}")
+    if a.kind != b.kind:
+        if "through" in a.kind and "blind" in b.kind and b.depth is not None:
+            parts.append(f"hole {at} is no longer through: now {num(b.depth)} mm deep")
+        elif "blind" in a.kind and "through" in b.kind and a.depth is not None:
+            parts.append(f"blind hole {at} ({num(a.depth)} mm deep) now goes through")
+        else:
+            parts.append(f"{a.kind} {at} became a {b.kind}")
+    return "; ".join(parts) or f"{kind} {at} changed"
+
+
+def _hole_alone(verb: str, h: Hole) -> str:
+    """'added Ø8 through hole at (50, 25)', 'removed Ø8 blind hole, 10 mm deep, at (50, 25)'."""
+    from theseus.fmt import num
+
+    extra = []
+    if h.depth is not None:
+        extra.append(f"{num(h.depth)} mm deep")
+    if h.cbore:
+        extra.append(f"counterbore Ø{num(h.cbore[0])} × {num(h.cbore[1])} mm deep")
+    if h.csink_deg is not None:
+        extra.append(f"{num(h.csink_deg, decimals=1)}° countersink")
+    return f"{verb} Ø{num(h.diameter)} {h.kind}" + "".join(f", {e}" for e in extra) + \
+        ("," if extra else "") + f" {_hole_at(h)}"
+
+
+def _floor_faces(h: Hole, faces: list[Face]) -> set[int]:
+    """The hole's own flat faces: a blind hole's bottom, and the shoulder of a counterbore or a
+    stepped bore. They move with the hole's depths, so the hole speaks for them. A flat face at an
+    open end is the part's own (a tube's end face), never the hole's."""
+    radii = [h.diameter / 2] + ([h.cbore[0] / 2] if h.cbore else []) + [d / 2 for d in h.stepped]
+    r = max(radii)
+    same = max(1e-6, 1e-3 * r)
+    out = set()
+    for i, f in enumerate(faces):
+        if f.type != "plane" or f.axis is None or _angle(f.axis, h.axis) >= _SAME_DIRECTION \
+                or np.linalg.norm(_line_offset(h.origin, f.centroid, h.axis)) >= same \
+                or f.area > math.pi * r * r * 1.02:
+            continue
+        pos = f.offset * float(np.dot(f.axis, h.axis))
+        inside = h.lo + same < pos < h.hi - same
+        closed_end = (h.closed_lo and abs(pos - h.lo) <= same) or (h.closed_hi and abs(pos - h.hi) <= same)
+        if inside or closed_end:
+            out.add(i)
+    return out
+
+
+def _fillet_where(f: "Fillet", faces: list[Face], shape) -> str:
+    """'on the edge at (100, 50)' (where the two faces it rounds off would meet), else 'near (..)'."""
+    from theseus.diff.plain import Side, edge_corner, where
+    from theseus.fmt import plain_point
+
+    try:
+        side = Side(faces, shape)
+        for i in sorted(f.faces):
+            if faces[i].type != "cylinder":
+                continue
+            found = edge_corner(side, i, faces[i].axis)
+            if found:
+                return "on the edge at " + where(found[0], found[1])
+    except Exception:  # noqa: BLE001 — a vaguer location is still true
+        pass
+    return f"near {plain_point(f.centre)}"
 
 
 def _gap(face_ids: set[int], faces: list[Face], other) -> float:
@@ -446,24 +599,31 @@ def compare_features(old_faces: list[Face], new_faces: list[Face], old_shape, ne
         same_bore = not any(what == "Ø" or what == "axis" or what.startswith("tilted") for what, _ in changes)
         if not same_bore and not gone(a.faces) and not appeared(b.faces):
             continue
-        magnitude = max([abs(m) for _, m in changes], default=b.diameter)
-        findings.append(Finding(_hole_text(a, b, changes), magnitude, tuple(map(float, b.centre))))
-        used_old |= a.faces
-        used_new |= b.faces
+        # A through hole turned blind (or back) changes by the length that was filled in (or drilled out).
+        filled = abs(_through_length(a) - _through_length(b))
+        magnitude = max([abs(m) for _, m in changes], default=filled if filled > floor else b.diameter)
+        findings.append(Finding(_hole_text(a, b, changes), magnitude, tuple(map(float, b.centre)),
+                                plain=_hole_plain(a, b, changes), feature="hole"))
+        used_old |= a.faces | _floor_faces(a, old_faces)
+        used_new |= b.faces | _floor_faces(b, new_faces)
     for i in set(range(len(old_holes))) - {p[0] for p in pairs}:
         h = old_holes[i]
         gap = gone(h.faces)
         if not gap:
             continue
-        findings.append(Finding(f"removed {h.describe()}", gap, tuple(map(float, h.centre)), "removed"))
-        used_old |= h.faces
+        findings.append(Finding(f"removed {h.describe()}", gap, tuple(map(float, h.centre)), "removed",
+                                plain=_hole_alone("removed", h), feature="hole"))
+        findings[-1]._hole = h  # noqa: SLF001 — read by theseus.diff.plain.replaced
+        used_old |= h.faces | _floor_faces(h, old_faces)
     for j in set(range(len(new_holes))) - {p[1] for p in pairs}:
         h = new_holes[j]
         gap = appeared(h.faces)
         if not gap:
             continue
-        findings.append(Finding(f"added {h.describe()}", gap, tuple(map(float, h.centre)), "added"))
-        used_new |= h.faces
+        findings.append(Finding(f"added {h.describe()}", gap, tuple(map(float, h.centre)), "added",
+                                plain=_hole_alone("added", h), feature="hole"))
+        findings[-1]._hole = h  # noqa: SLF001
+        used_new |= h.faces | _floor_faces(h, new_faces)
 
     old_fillets, new_fillets = find_fillets(old_faces, old_shape, old_holes), find_fillets(new_faces, new_shape, new_holes)
     near = []
@@ -479,7 +639,9 @@ def compare_features(old_faces: list[Face], new_faces: list[Face], old_shape, ne
         if abs(delta) > floor and (gone(a.faces) or appeared(b.faces)):
             d = decimals_for(abs(delta))
             findings.append(Finding(f"fillet R{a.radius:.{d}f} → {b.radius:.{d}f} near {fmt_point(b.centre)} — "
-                                    f"R {fmt_len(delta, signed=True)}", abs(delta), tuple(map(float, b.centre))))
+                                    f"R {fmt_len(delta, signed=True)}", abs(delta), tuple(map(float, b.centre)),
+                                    plain=f"fillet radius {num(a.radius, abs(delta))} → {num(b.radius, abs(delta))} mm "
+                                          f"{_fillet_where(b, new_faces, new_shape)}", feature="fillet"))
             used_old |= a.faces
             used_new |= b.faces
     for i in set(range(len(old_fillets))) - {p[0] for p in fillet_pairs}:
@@ -487,13 +649,17 @@ def compare_features(old_faces: list[Face], new_faces: list[Face], old_shape, ne
         gap = gone(f.faces)
         if not gap:
             continue
-        findings.append(Finding(f"removed {f.describe()}", gap, tuple(map(float, f.centre)), "removed"))
+        findings.append(Finding(f"removed {f.describe()}", gap, tuple(map(float, f.centre)), "removed",
+                                plain=f"removed R{num(f.radius)} fillet {_fillet_where(f, old_faces, old_shape)}",
+                                feature="fillet"))
         used_old |= f.faces
     for j in set(range(len(new_fillets))) - {p[1] for p in fillet_pairs}:
         f = new_fillets[j]
         gap = appeared(f.faces)
         if not gap:
             continue
-        findings.append(Finding(f"added {f.describe()}", gap, tuple(map(float, f.centre)), "added"))
+        findings.append(Finding(f"added {f.describe()}", gap, tuple(map(float, f.centre)), "added",
+                                plain=f"added R{num(f.radius)} fillet {_fillet_where(f, new_faces, new_shape)}",
+                                feature="fillet"))
         used_new |= f.faces
     return findings, used_old, used_new

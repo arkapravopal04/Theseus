@@ -5,7 +5,7 @@ The analysis is saved before any image is drawn, so if rendering crashes the pro
 past the timeout, the parent still has the text report (see theseus.isolate).
 
 Usage: python -m theseus._worker <result.json> [--old PATH] [--new PATH] [--units UNIT]
-                                 [--images DIR] [--title NAME]
+                                 [--images DIR] [--title NAME] [--views]
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import json
 import os
 import sys
 
-from theseus.analyze import analyze_pair, render_images
+from theseus.analyze import analyze_pair
 
 
 def _save(result: dict, path: str) -> None:
@@ -34,12 +34,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--units", default=None)
     parser.add_argument("--images", default=None)
     parser.add_argument("--title", default=None)
+    parser.add_argument("--views", action="store_true", help="also draw the standard-views sheet (slow)")
     args = parser.parse_args(argv)
 
     result, models = analyze_pair(args.old, args.new, args.units)
     _save(result, args.out)
     if args.images:
-        render_images(result, models, args.images, args.title or os.path.basename(args.new or args.old))
+        from theseus.analyze import render_images  # text-only runs never load the renderers
+
+        render_images(result, models, args.images, args.title or os.path.basename(args.new or args.old),
+                      views_sheet=args.views)
         _save(result, args.out)
     return 0
 

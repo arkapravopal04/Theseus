@@ -76,6 +76,11 @@ class Model:
     # Size of one of the file's own length units in mm (25.4 for an inch file). Lets
     # precision figures written in the file's units be converted.
     mm_per_file_unit: float = 1.0
+    # The file states its own length unit (STEP/IGES always; 3MF/GLB when the file says so).
+    declares_units: bool = False
+    # The unit the user passed with --units, if any (applied to the numbers only when the file
+    # declares none; theseus.analyze may also use it to settle a unit mismatch between two files).
+    requested_units: str | None = None
     warnings: list[str] = field(default_factory=list)
     # Meshes only: connected components, each closed body already oriented outward.
     bodies: list[trimesh.Trimesh] = field(default_factory=list)

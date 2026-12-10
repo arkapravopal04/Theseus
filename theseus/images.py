@@ -7,9 +7,11 @@ side by side. Markers on the difference image are numbered like the findings in 
 from __future__ import annotations
 
 import os
+import re
 
-from theseus.diff import report_order
-from theseus.diff.visual import REMOVED, diff_visual, union_bounds
+from theseus.diff import is_side_effect, report_order
+from theseus.fmt import grouped
+from theseus.diff.visual import REMOVED, diff_visual, start_booleans, union_bounds
 from theseus.model import Model
 from theseus.render import Camera, Marker, render_scene, render_views, reserved_right
 from theseus.render.scene import default_deflection, model_layer
@@ -18,34 +20,57 @@ from theseus.viewer import MAX_TRIANGLES, triangle_count, write_viewer
 MAX_MARKERS = 10  # matches the number of findings listed in the report
 
 
-def finding_markers(precise: dict | None) -> list[Marker]:
-    """Numbered markers for the findings the report lists (in its order), where they have a place.
-    Group summaries ("4 faces re-trimmed…") point at no single spot and get no marker."""
+def _listed(precise: dict | None) -> list[dict]:
+    """The findings the report's change list numbers, in its order (compare._primary): side
+    effects and group summaries are not changes, so they get no number and no marker."""
     if not precise:
         return []
-    findings = report_order(precise["findings"])[:MAX_MARKERS]
-    return [Marker(tuple(f["at"]), str(i + 1)) for i, f in enumerate(findings)
-            if f.get("at") and f.get("kind") != "retrim"]
+    findings = report_order(precise["findings"])
+    return [f for f in findings if not is_side_effect(f) and f.get("kind") != "retrim"][:MAX_MARKERS]
+
+
+def finding_markers(precise: dict | None) -> list[Marker]:
+    """Numbered markers for the changes the report lists, with the same numbers, where they have a place."""
+    return [Marker(tuple(f["at"]), str(i + 1)) for i, f in enumerate(_listed(precise)) if f.get("at")]
 
 
 def numbered_findings(precise: dict | None) -> list[dict]:
-    if not precise:
-        return []
-    findings = report_order(precise["findings"])[:MAX_MARKERS]
-    return [{"n": i + 1, "what": f["what"], "at": f["at"] if f.get("kind") != "retrim" else None}
-            for i, f in enumerate(findings)]
+    return [{"n": i + 1, "what": f.get("plain") or f["what"], "tech": f["what"],
+             "at": [round(v, 3) + 0.0 for v in f["at"]] if f.get("at") else None}
+            for i, f in enumerate(_listed(precise))]
+
+
+_VOLUME_LABEL = re.compile(r"^(added|removed) \(([0-9.]+) mm³\)$")
+
+
+def plain_legend(legend: list[tuple[tuple, str]]) -> list[tuple[tuple, str]]:
+    """"added (4908.000 mm³)" becomes "added: 4,908 mm³", and an entry with no volume is dropped."""
+    out = []
+    for colour, label in legend:
+        m = _VOLUME_LABEL.match(label)
+        if m:
+            volume = float(m.group(2))
+            if round(volume, 1) == 0:
+                continue
+            label = f"{m.group(1)}: {grouped(volume, 0 if volume >= 100 else 1)} mm³"
+        out.append((colour, label))
+    return out
 
 
 def render_file_images(old: Model | None, new: Model | None, precise: dict | None, out_dir: str,
-                       title: str = "", views_sheet: bool = True) -> dict[str, str]:
+                       title: str = "", views_sheet: bool = True, technical: bool = False,
+                       viewer: bool = True) -> dict[str, str]:
     """Render whichever images apply into out_dir, plus an interactive viewer page.
-    views_sheet=False skips the standard-views sheet (the slowest image).
+    views_sheet=False skips the standard-views sheet (the slowest image); viewer=False skips the
+    viewer page.
     Returns {"before"|"after"|"diff"|"views"|"viewer": file name}."""
     os.makedirs(out_dir, exist_ok=True)
     lo, hi = union_bounds(old, new)
     deflection = default_deflection(lo, hi)
     camera = Camera.fit(lo, hi)
     images = {}
+    if old is not None and new is not None and not (precise and precise.get("motion")):
+        start_booleans(old, new, precise)  # the cuts run in a child while before/after are drawn
 
     views = {}
     for name, model, label in (("before", old, "Before"), ("after", new, "After")):
@@ -53,7 +78,7 @@ def render_file_images(old: Model | None, new: Model | None, precise: dict | Non
             views[name] = [model_layer(model, deflection)]
             render_scene(views[name], os.path.join(out_dir, f"{name}.png"), camera, title=label)
             images[name] = f"{name}.png"
-    legend = []
+    legend = raw_legend = []
 
     if old is not None and new is not None:
         markers = finding_markers(precise)
@@ -66,6 +91,7 @@ def render_file_images(old: Model | None, new: Model | None, precise: dict | Non
             visual = diff_visual(old, new, precise)
             layers, legend, scale_bar, detail = visual.layers, visual.legend, visual.scale_bar, visual.detail
             diff_title = "Difference" if visual.mode != "identical" else "Identical"
+        raw_legend, legend = legend, (legend if technical else plain_legend(legend))
         diff_camera = Camera.fit(lo, hi, reserve_right=reserved_right(scale_bar is not None, detail is not None))
         render_scene(layers, os.path.join(out_dir, "diff.png"), diff_camera, markers=markers,
                      scale_bar=scale_bar, title=diff_title, legend=legend, detail=detail)
@@ -78,8 +104,9 @@ def render_file_images(old: Model | None, new: Model | None, precise: dict | Non
             os.remove(views_path)  # a reused folder mustn't keep a sheet of some earlier change
         views["diff"] = layers
 
-    if triangle_count(*views.values()) <= MAX_TRIANGLES:
+    if viewer and triangle_count(*views.values()) <= MAX_TRIANGLES:
         findings = [] if precise and precise.get("motion") else numbered_findings(precise)
-        write_viewer(os.path.join(out_dir, "viewer.html"), title or "theseus", views, (lo, hi), findings, legend)
+        write_viewer(os.path.join(out_dir, "viewer.html"), title or "theseus", views, (lo, hi), findings, legend,
+                     technical=technical, technical_legend=raw_legend)
         images["viewer"] = "viewer.html"
     return images

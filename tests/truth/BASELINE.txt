@@ -1,0 +1,308 @@
+THESEUS TRUST BASELINE (tests/test_truth.py)
+Per case: harness result today, what theseus reports, the truth, and a trust verdict.
+Verdicts: CORRECT / CORRECT-BUT-UNREADABLE / MISLEADING / WRONG.
+Harness: PASS = all wording-independent checks pass; XFAIL = known-wrong, marked xfail(strict).
+
+Summary: CORRECT 26, CORRECT-BUT-UNREADABLE 18, WRONG 1  (45 cases, analysis 27.4 s)
+
+[CORRECT] hole_wider  (truth PASS)
+  truth:   through hole at (50, 25) got wider: Ø8 → Ø10 mm
+  theseus: changed: 1 change — through hole at (50, 25) got wider: Ø8 → Ø10 mm — volume -0.6%
+           - 2.000 mm: through hole along Z Ø8.000 → 10.000 at (50.000, 25.000) — Ø +2.000 mm
+           (+2 more: side effects/summaries)
+  why:     hole recognised, Ø8 → 10 at (50, 25)
+
+[CORRECT] hole_wider_rev  (truth PASS)
+  truth:   through hole at (50, 25) got narrower: Ø10 → Ø8 mm
+  theseus: changed: 1 change — through hole at (50, 25) got narrower: Ø10 → Ø8 mm — volume +0.6%
+           - 2.000 mm: through hole along Z Ø10.000 → 8.000 at (50.000, 25.000) — Ø -2.000 mm
+           (+2 more: side effects/summaries)
+  why:     hole recognised, Ø10 → 8
+
+[CORRECT-BUT-UNREADABLE] blind_deeper  (truth PASS)
+  truth:   blind hole at (50, 25) got deeper: 10 → 15 mm
+  theseus: changed: 1 change — blind hole at (50, 25) got deeper: 10 → 15 mm — volume -0.3%
+           - 5.000 mm: blind hole along Z Ø8.000 at (50.000, 25.000) depth 10.000 → 15.000 — depth +5.000 mm
+           (+1 more: side effects/summaries)
+  why:     depth +5 reported, but the hole floor is listed again as a separate 'plane z = 10 → 5' change
+
+[CORRECT] hole_moved  (truth PASS)
+  truth:   hole moved 20 mm in +X: (40, 25) → (60, 25)
+  theseus: changed: 1 change — hole moved 20 mm in +X: (40, 25) → (60, 25)
+           - 20.000 mm: through hole along Z Ø8.000 at (40.000, 25.000) → (60.000, 25.000) — axis moved 20.000 mm
+           (+1 more: side effects/summaries)
+  why:     hole axis moved 20 mm, (40, 25) → (60, 25)
+
+[CORRECT] hole_added  (truth PASS)
+  truth:   added Ø8 through hole at (50, 25)
+  theseus: changed: 1 change — added Ø8 through hole at (50, 25) — volume -1.0%
+           - 6.667 mm: added through hole along Z Ø8.000 at (50.000, 25.000)
+           (+1 more: side effects/summaries)
+  why:     added Ø8 through hole at (50, 25) (magnitude is a gap, 6.667, not a size)
+
+[CORRECT] hole_removed  (truth PASS)
+  truth:   removed Ø8 through hole at (50, 25)
+  theseus: changed: 1 change — removed Ø8 through hole at (50, 25) — volume +1.0%
+           - 6.667 mm: removed through hole along Z Ø8.000 at (50.000, 25.000)
+           (+1 more: side effects/summaries)
+  why:     removed Ø8 through hole at (50, 25)
+
+[CORRECT] cbore_wider  (truth PASS)
+  truth:   counterbore of hole at (50, 25) got wider: Ø10 → Ø12 mm
+  theseus: changed: 1 change — counterbore of hole at (50, 25) got wider: Ø10 → Ø12 mm — volume -0.2%
+           - 2.000 mm: counterbored through hole along Z Ø6.000 at (50.000, 25.000) counterbore Ø10.000 → 12.000 counterbore depth 5.000 — counterbore Ø +2.000 mm
+           (+2 more: side effects/summaries)
+  why:     counterbore Ø10 → 12 recognised
+
+[CORRECT-BUT-UNREADABLE] slot_narrower_sym  (truth PASS)
+  truth:   slot at (50, 25) got 3 mm narrower (10 → 7 mm)
+  theseus: changed: 1 change — slot at (50, 25) got 3 mm narrower (10 → 7 mm) — volume +1.5%
+           - 3.000 mm: plane y = 20.000 → 21.500 — +1.500 mm; plane y = 30.000 → 28.500 — -1.500 mm
+           (+2 more: side effects/summaries)
+  why:     two plane findings +1.5 / -1.5 instead of 'slot 3 mm narrower'
+
+[CORRECT-BUT-UNREADABLE] slot_narrower_sym_rev  (truth PASS)
+  truth:   slot at (50, 25) got 3 mm wider (7 → 10 mm)
+  theseus: changed: 1 change — slot at (50, 25) got 3 mm wider (7 → 10 mm) — volume -1.5%
+           - 3.000 mm: plane y = 21.500 → 20.000 — -1.500 mm; plane y = 28.500 → 30.000 — +1.500 mm
+           (+2 more: side effects/summaries)
+  why:     two plane findings -1.5 / +1.5 instead of 'slot 3 mm wider'
+
+[CORRECT-BUT-UNREADABLE] slot_narrower_asym  (truth PASS)
+  truth:   slot at (50, 25) got 3 mm narrower (10 → 7 mm); the +Y wall moved 3 mm in -Y
+  theseus: changed: 1 change — slot at (50, 25) got 3 mm narrower (10 → 7 mm); the +Y wall moved 3 mm in -Y — volume +1.5%
+           - 3.000 mm: plane y = 30.000 → 27.000 — -3.000 mm
+           (+2 more: side effects/summaries)
+  why:     'plane y = 30 → 27' with no mention of a slot or its width
+
+[CORRECT-BUT-UNREADABLE] slot_wider  (truth PASS)
+  truth:   slot at (50, 25) got 4 mm wider (10 → 14 mm)
+  theseus: changed: 1 change — slot at (50, 25) got 4 mm wider (10 → 14 mm) — volume -2.0%
+           - 4.000 mm: plane y = 20.000 → 18.000 — -2.000 mm; plane y = 30.000 → 32.000 — +2.000 mm
+           (+2 more: side effects/summaries)
+  why:     two plane findings -2 / +2 instead of 'slot 4 mm wider'
+
+[CORRECT-BUT-UNREADABLE] pocket_deeper  (truth PASS)
+  truth:   pocket at (50, 25) got 3 mm deeper (5 → 8 mm)
+  theseus: changed: 1 change — pocket at (50, 25) got 3 mm deeper (5 → 8 mm) — volume -1.9%
+           - 3.000 mm: plane z = 15.000 → 12.000 — -3.000 mm
+           (+2 more: side effects/summaries)
+  why:     'plane z = 15 → 12', no mention of a pocket
+
+[CORRECT-BUT-UNREADABLE] boss_added  (truth PASS)
+  truth:   added Ø12 boss, 8 mm tall, at (50, 25)
+  theseus: changed: 1 change — added Ø12 boss, 8 mm tall, at (50, 25) — volume +0.9%
+           - 8.000 mm: added face: cylinder along Z Ø12.000 at (50.000, 25.000) (301.593 mm²); added face: plane z = 28.000 (113.097 mm²)
+           (+2 more: side effects/summaries)
+  why:     two 'added face' lines (plane, cylinder Ø12), not 'added Ø12 boss, 8 tall'
+
+[CORRECT-BUT-UNREADABLE] boss_added_rev  (truth PASS)
+  truth:   removed Ø12 boss, 8 mm tall, at (50, 25)
+  theseus: changed: 1 change — removed Ø12 boss, 8 mm tall, at (50, 25) — volume -0.9%
+           - 8.000 mm: removed face: cylinder along Z Ø12.000 at (50.000, 25.000) (301.593 mm²); removed face: plane z = 28.000 (113.097 mm²)
+           (+2 more: side effects/summaries)
+  why:     two 'removed face' lines, not 'removed Ø12 boss'
+
+[CORRECT-BUT-UNREADABLE] boss_taller  (truth PASS)
+  truth:   boss at (50, 25) got 4 mm taller (8 → 12 mm)
+  theseus: changed: 1 change — boss at (50, 25) got 4 mm taller (8 → 12 mm) — volume +0.4%
+           - 4.000 mm: plane z = 28.000 → 32.000 — +4.000 mm
+           (+2 more: side effects/summaries)
+  why:     'plane z = 28 → 32', no mention of the boss
+
+[CORRECT-BUT-UNREADABLE] block_longer  (truth PASS)
+  truth:   part got 30 mm longer in X (200 → 230 mm)
+  theseus: changed: 1 change — part got 30 mm longer in X (200 → 230 mm); the +X end moved 30 mm in +X — volume +15%
+           - 30.000 mm: plane x = 200.000 → 230.000 — +30.000 mm
+           (+2 more: side effects/summaries)
+  why:     'plane x = 200 → 230'; the re-trim summary quotes a 15 mm 'boundary shift'
+
+[CORRECT-BUT-UNREADABLE] block_longer_rev  (truth PASS)
+  truth:   part got 30 mm shorter in X (230 → 200 mm)
+  theseus: changed: 1 change — part got 30 mm shorter in X (230 → 200 mm); the +X end moved 30 mm in -X — volume -13%
+           - 30.000 mm: plane x = 230.000 → 200.000 — -30.000 mm
+           (+2 more: side effects/summaries)
+  why:     'plane x = 230 → 200'
+
+[CORRECT-BUT-UNREADABLE] block_thinner  (truth PASS)
+  truth:   part got 5 mm thinner in Z (20 → 15 mm)
+  theseus: changed: 1 change — part got 5 mm thinner in Z (20 → 15 mm); the +Z side moved 5 mm in -Z — volume -25%
+           - 5.000 mm: plane z = 20.000 → 15.000 — -5.000 mm
+           (+2 more: side effects/summaries)
+  why:     'plane z = 20 → 15'
+
+[CORRECT] fillet_bigger  (truth PASS)
+  truth:   fillet radius 3 → 5 mm on the edge at (100, 50)
+  theseus: changed: 1 change — fillet radius 3 → 5 mm on the edge at (100, 50)
+           - 2.000 mm: fillet R3.000 → 5.000 near (98.183, 48.183, 10.000) — R +2.000 mm
+           (+2 more: side effects/summaries)
+  why:     fillet R3 → 5 (location is mid-surface, 2.6 mm off the edge)
+
+[CORRECT-BUT-UNREADABLE] chamfer_bigger  (truth PASS)
+  truth:   chamfer 1 → 2 mm on the edge at (100, 50)
+  theseus: changed: 1 change — chamfer 1 → 2 mm on the edge at (100, 50)
+           - 0.707 mm: plane ⟂ (0.7071, 0.7071, 0.0000) offset 105.359 → 104.652 — -0.707 mm
+           (+2 more: side effects/summaries)
+  why:     'plane ⟂ (0.7071, 0.7071, 0) offset -0.707' instead of 'chamfer 1 → 2 mm'
+
+[CORRECT] fillet_added  (truth PASS)
+  truth:   added R3 fillet on the edge at (100, 50)
+  theseus: changed: 1 change — added R3 fillet on the edge at (100, 50)
+           - 0.801 mm: added fillet R3.000 near (98.910, 48.910, 10.000)
+           (+2 more: side effects/summaries)
+  why:     added fillet R3 near the edge
+
+[CORRECT] part_translated  (truth PASS; phantom PASS)
+  truth:   part moved +10 mm X, +5 mm Y; shape unchanged
+  theseus: moved: part moved 10 mm in +X and 5 mm in +Y; shape unchanged
+  why:     moved +10 X, +5 Y, shape unchanged; the motion is the one finding (no face findings)
+
+[CORRECT-BUT-UNREADABLE] part_rotated  (truth PASS; phantom PASS)
+  truth:   part rotated 90° about Z; shape unchanged
+  theseus: moved: part rotated 90° about Z, around (0, 0); shape unchanged
+  why:     data right: rotation 90° about Z through (0, 0, 0), no face findings; the headline reads 'moved rotated 90° about Z' and doesn't say about which point
+
+[CORRECT] reexport_identical  (truth PASS; phantom PASS)
+  truth:   identical (re-export)
+  theseus: identical: identical (re-export)
+  why:     identical (re-export)
+
+[CORRECT] reordered_identical  (truth PASS; phantom PASS)
+  truth:   identical (re-export)
+  theseus: identical: identical (re-export)
+  why:     identical despite different entity order
+
+[CORRECT] units_inch_vs_mm  (truth PASS; phantom PASS)
+  truth:   identical (different units: mm vs in)
+  theseus: identical: identical (different units: mm vs in)
+  why:     identical, with the inch conversion noted
+
+[CORRECT-BUT-UNREADABLE] hole_wider_and_longer  (truth PASS)
+  truth:   2 changes: through hole at (50, 25) got wider: Ø8 → Ø10 mm; part got 30 mm longer in X (100 → 130 mm)
+  theseus: changed: 2 changes — part got 30 mm longer in X (100 → 130 mm); the +X end moved 30 mm in +X — volume +30%
+           - 30.000 mm: plane x = 100.000 → 130.000 — +30.000 mm
+           - 2.000 mm: through hole along Z Ø8.000 → 10.000 at (50.000, 25.000) — Ø +2.000 mm
+           (+2 more: side effects/summaries)
+  why:     both changes found; length is a plane line
+
+[CORRECT-BUT-UNREADABLE] tiny_longer  (truth PASS)
+  truth:   part got 0.01 mm longer in X (100 → 100.01 mm)
+  theseus: changed: 1 change — part got 0.01 mm longer in X (100 → 100.01 mm); the +X end moved 0.01 mm in +X
+           - 10.0 µm: plane x = 100.000 → 100.010 — +10.0 µm
+           (+2 more: side effects/summaries)
+  why:     +0.01 mm found (the limit now comes from the whole file's printed precision, not the changed value); reads 'plane x = 100 → 100.010'
+
+[CORRECT-BUT-UNREADABLE] small_longer  (truth PASS)
+  truth:   part got 0.05 mm longer in X (100 → 100.05 mm)
+  theseus: changed: 1 change — part got 0.05 mm longer in X (100 → 100.05 mm); the +X end moved 0.05 mm in +X
+           - 50.0 µm: plane x = 100.000 → 100.050 — +50.0 µm
+           (+2 more: side effects/summaries)
+  why:     +0.05 mm found; detection limit claimed is 0.01 mm for exact geometry
+
+[CORRECT-BUT-UNREADABLE] units_mislabeled  (truth PASS; units PASS)
+  truth:   these look like different units (mm vs in); use --units
+  theseus: changed: these look like different units (mm vs in): the new file is 25.4× the old one on every axis — re-export the old file in the right units
+  why:     a units_mismatch warning (25.4x, numbers look like inches) is raised, but the headline and findings still lead with the 25.4x face changes
+
+[CORRECT] mirrored  (truth PASS; phantom PASS)
+  truth:   mirror image through x = 0 (opposite hand); shape otherwise identical
+  theseus: mirrored: mirror image through x = 0 (opposite hand); shape otherwise identical
+  why:     mirror image about YZ, opposite hand; no face findings
+
+[CORRECT] pocket_longer_deeper  (truth PASS)
+  truth:   pocket at (50, 25) got 6 mm longer in X (30 → 36 mm) and 3 mm deeper (5 → 8 mm)
+  theseus: changed: 1 change — pocket at (50, 25) got 6 mm longer in X (30 → 36 mm) and 3 mm deeper (5 → 8 mm) — volume -2.8%
+           - 6.000 mm: plane x = 65.000 → 68.000 — +3.000 mm; plane x = 35.000 → 32.000 — -3.000 mm; plane z = 15.000 → 12.000 — -3.000 mm
+           (+2 more: side effects/summaries)
+  why:     one line for the pocket: 6 mm longer in X and 3 mm deeper, located (was 'slot got wider' + a second 'pocket')
+
+[CORRECT] pocket_longer_deeper_rev  (truth PASS)
+  truth:   pocket at (50, 25) got 6 mm shorter in X (36 → 30 mm) and 3 mm shallower (8 → 5 mm)
+  theseus: changed: 1 change — pocket at (50, 25) got 6 mm shorter in X (36 → 30 mm) and 3 mm shallower (8 → 5 mm) — volume +2.9%
+           - 6.000 mm: plane x = 68.000 → 65.000 — -3.000 mm; plane x = 32.000 → 35.000 — +3.000 mm; plane z = 12.000 → 15.000 — +3.000 mm
+           (+2 more: side effects/summaries)
+  why:     the same, shorter and shallower
+
+[CORRECT] pocket_longer  (truth PASS)
+  truth:   pocket at (50, 25) got 6 mm longer in X (30 → 36 mm)
+  theseus: changed: 1 change — pocket at (50, 25) got 6 mm longer in X (30 → 36 mm) — volume -0.6%
+           - 6.000 mm: plane x = 65.000 → 68.000 — +3.000 mm; plane x = 35.000 → 32.000 — -3.000 mm
+           (+2 more: side effects/summaries)
+  why:     pocket at (50, 25) got 6 mm longer in X (was 'slot got 6 mm wider', no location)
+
+[CORRECT] cbore_deeper  (truth PASS)
+  truth:   counterbore of hole at (50, 25) got deeper: 5 → 7 mm
+  theseus: changed: 1 change — counterbore of hole at (50, 25) got deeper: 5 → 7 mm — volume -0.1%
+           - 2.000 mm: counterbored through hole along Z Ø6.000 at (50.000, 25.000) counterbore Ø11.000 counterbore depth 5.000 → 7.000 — counterbore depth +2.000 mm
+           (+1 more: side effects/summaries)
+  why:     counterbore 5 → 7 deep, one change (its floor was also reported as a 'pocket')
+
+[CORRECT] csink_angle  (truth PASS)
+  truth:   countersink of hole at (50, 25): angle 90° → 82° (Ø12 at the top unchanged)
+  theseus: changed: 1 change — countersink of hole at (50, 25): angle 90° → 82° (Ø12 at the top unchanged)
+           - 0.451 mm: countersunk through hole along Z Ø6.000 at (50.000, 25.000) countersink 90.00° → 82.00° — countersink 90.00° → 82.00° (depth +0.451 mm)
+           (+1 more: side effects/summaries)
+  why:     countersink angle 90° → 82° (was 'cone-shaped face moved 0.9 mm')
+
+[CORRECT] chamfer_added  (truth PASS)
+  truth:   added 2 mm chamfer on the edge at (0, 0)
+  theseus: changed: 1 change — added 2 mm chamfer on the edge at (0, 0)
+           - 0.667 mm: added face: plane ⟂ (0.7071, 0.7071, -0.0000) offset 1.414 (56.569 mm²)
+           (+2 more: side effects/summaries)
+  why:     added 2 mm chamfer on the edge at (0, 0) (was 'added a sloped flat face')
+
+[CORRECT] through_to_blind  (truth PASS)
+  truth:   hole at (50, 25) is no longer through: now 12 mm deep
+  theseus: changed: 1 change — hole at (50, 25) is no longer through: now 12 mm deep — volume +0.4%
+           - 8.000 mm: through hole → blind hole along Z Ø8.000 at (50.000, 25.000) depth 12.000 (new)
+           (+1 more: side effects/summaries)
+  why:     no longer through: now 12 mm deep (depth was missing)
+
+[CORRECT] blind_to_through  (truth PASS)
+  truth:   blind hole at (50, 25) (12 mm deep) now goes through
+  theseus: changed: 1 change — blind hole at (50, 25) (12 mm deep) now goes through — volume -0.4%
+           - 8.000 mm: blind hole → through hole along Z Ø8.000 at (50.000, 25.000) depth 12.000 (gone)
+           (+1 more: side effects/summaries)
+  why:     blind hole (12 mm deep) now goes through
+
+[CORRECT] shaft_longer  (truth PASS)
+  truth:   part got 10 mm longer in Z (100 → 110 mm); the +Z end moved 10 mm in +Z
+  theseus: changed: 1 change — part got 10 mm longer in Z (100 → 110 mm); the +Z end moved 10 mm in +Z — volume +10%
+           - 10.000 mm: plane z = 100.000 → 110.000 — +10.000 mm
+           (+2 more: side effects/summaries)
+  why:     part got 10 mm longer in Z, +Z end moved (was 'boss got taller')
+
+[CORRECT] shaft_longer_rev  (truth PASS)
+  truth:   part got 10 mm shorter in Z (110 → 100 mm); the +Z end moved 10 mm in -Z
+  theseus: changed: 1 change — part got 10 mm shorter in Z (110 → 100 mm); the +Z end moved 10 mm in -Z — volume -9.1%
+           - 10.000 mm: plane z = 110.000 → 100.000 — -10.000 mm
+           (+2 more: side effects/summaries)
+  why:     part got 10 mm shorter in Z
+
+[CORRECT] shaft_shorter_bottom  (truth PASS)
+  truth:   part got 5 mm shorter in Z (100 → 95 mm); the -Z end moved 5 mm in +Z
+  theseus: changed: 1 change — part got 5 mm shorter in Z (100 → 95 mm); the -Z end moved 5 mm in +Z — volume -5.0%
+           - 5.000 mm: plane z = 0.000 → 5.000 — +5.000 mm
+           (+2 more: side effects/summaries)
+  why:     part got 5 mm shorter; the -Z end moved 5 mm in +Z (was 'boss got shorter')
+
+[CORRECT] shaft_cross_hole  (truth PASS)
+  truth:   added Ø6 through hole along X at (0, 0, 50)
+  theseus: changed: 1 change — added Ø6 through hole along X at (0, 0, 50) — volume -1.2%
+           - 10.000 mm: added through hole along X Ø6.000 at (0.000, 50.000)
+           (+1 more: side effects/summaries)
+  why:     added Ø6 through hole along X at (0, 0, 50) (was '(0, 50)', a point off the part)
+
+[CORRECT] noise_1nm  (truth PASS; phantom PASS)
+  truth:   identical (re-export)
+  theseus: identical: identical (re-export)
+  why:     identical: a 1 nm rigid offset is float noise (was 'moved 0 mm')
+
+[WRONG] rot30_longer  (truth XFAIL)
+  truth:   part got 20 mm longer in its own X (100 → 120 mm)
+  theseus: changed: 5 changes — a flat face near (26.96, 73.3, 10) tilted 30° (its far edge moves 63.7 mm) — volume +20%
+           - 63.699 mm: plane y = 0.000 → 50.000 — tilted 30° (far edge moves 63.699 mm), +50.000 mm
+           - 63.699 mm: plane y = 50.000 → 0.000 — tilted 30° (far edge moves 63.699 mm), -50.000 mm
+           - 28.197 mm: plane x = 0.000 — tilted 30° (far edge moves 28.197 mm)
+           (+4 more: side effects/summaries)
+  why:     needs theseus.diff.align to find the turn when the outline changed: 4 'tilted faces' + a hole move
