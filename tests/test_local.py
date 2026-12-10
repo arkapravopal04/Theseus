@@ -41,6 +41,10 @@ def repo(tmp_path, monkeypatch):
     root = tmp_path / "repo"
     root.mkdir()
     git("init", "-q", "-b", "main", cwd=root)
+    # A name/email in this throwaway repo only, like most users have (CI runners have none):
+    # setup git turns the textconv cache on only when git can sign the cache notes.
+    for key, value in (("user.name", "t"), ("user.email", "t@example.com")):
+        subprocess.run(["git", "config", key, value], cwd=root, check=True)
     write_step(plate(hole_r=4.0), str(root / "PART.STEP"))
     git("add", ".", cwd=root)
     git("commit", "-qm", "v1", cwd=root)

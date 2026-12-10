@@ -161,7 +161,8 @@ def setup_git(root: str) -> list[str]:
         # makes sure no summary from another version or install survives.
         _git(root, "update-ref", "-d", CACHE_REF, check=False)
     _git(root, "config", "--unset", "diff.theseus.version", check=False)  # used by theseus 1.4.0 and older
-    done.append(f"git diff now runs {configured_exe(command)} for CAD files. This is set for this computer "
+    shown = " ".join(theseus_argv())  # `.../python -m theseus` when there's no theseus script
+    done.append(f"git diff now runs {shown} for CAD files. This is set for this computer "
                 "only (in .git/config): each teammate runs `theseus setup git` once after cloning.")
     if cache == "false":
         done.append("Git has no name/email set here, so it can't remember theseus results between runs and "

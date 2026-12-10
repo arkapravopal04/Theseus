@@ -38,6 +38,7 @@ def test_textconv_works_with_spaces_in_the_executable_path(repo, tmp_path, monke
     d.mkdir()
     script = d / "theseus"
     script.write_text(f'#!/bin/sh\nexec "{sys.executable.replace(chr(92), "/")}" -m theseus "$@"\n', newline="\n")
+    script.chmod(0o755)  # Linux/macOS run it only if it's executable
     monkeypatch.setattr(integrate, "_exe_argv", lambda: [str(script).replace(chr(92), "/")])
     integrate.setup_git(str(repo))
     assert "my tools" in git("config", "diff.theseus.textconv", cwd=repo)
@@ -125,6 +126,10 @@ def test_diff_works_with_no_git_identity(repo, tmp_path, monkeypatch):
         monkeypatch.setenv(k, str(home))
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(home / "none"))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    # Drop the fixture's name/email, and stop git from guessing one from the computer (macOS does).
+    for key in ("user.name", "user.email"):
+        subprocess.run(["git", "config", "--unset", key], cwd=repo)
+    subprocess.run(["git", "config", "user.useConfigOnly", "true"], cwd=repo, check=True)
     assert not integrate._has_identity(str(repo))
     lines = integrate.setup_git(str(repo))
     assert git("config", "diff.theseus.cachetextconv", cwd=repo).strip() == "false"
