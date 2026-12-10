@@ -240,3 +240,17 @@ def test_help_uses_plain_words(capsys):
             main(argv)
     out = capsys.readouterr().out
     assert "micro-change" not in out and "detection limit" not in out and "any host" not in out
+
+
+def test_process_that_rendered_exits_cleanly(tmp_path):
+    """On Linux theseus renders on its own Xvfb. The shared render window must be released before
+    that Xvfb stops, or Xlib ends the process with exit code 1 after everything else succeeded."""
+    import subprocess
+    import sys
+
+    code = ("import sys; from theseus.load import load_model; from theseus.render import render_preview; "
+            "render_preview(load_model(sys.argv[1]), sys.argv[2])")
+    r = subprocess.run([sys.executable, "-c", code, fixture("cube20.stl"), str(tmp_path / "p.png")],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-2000:]
+    assert (tmp_path / "p.png").stat().st_size > 0

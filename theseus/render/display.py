@@ -53,8 +53,17 @@ def _start_xvfb() -> bool:
         return False
     _xvfb = proc
     os.environ["DISPLAY"] = f":{number}"  # inherited by worker processes too
-    atexit.register(proc.terminate)
+    atexit.register(_stop_xvfb, proc)
     return True
+
+
+def _stop_xvfb(proc: subprocess.Popen) -> None:
+    # A render window still open on this display must go first (see vtk_backend.close_window),
+    # whatever order the exit handlers happen to run in.
+    vtk_backend = sys.modules.get("theseus.render.vtk_backend")
+    if vtk_backend is not None:
+        vtk_backend.close_window()
+    proc.terminate()
 
 
 # Exits non-zero (or crashes) unless VTK gets a usable OpenGL context. On a Windows machine with

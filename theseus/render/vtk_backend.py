@@ -33,8 +33,18 @@ def _shared_window() -> vtkRenderWindow:
         _window.SetOffScreenRendering(1)
         _window.SetMultiSamples(0)
         _window.SetAlphaBitPlanes(1)
-        atexit.register(_window.Finalize)
+        atexit.register(close_window)
     return _window
+
+
+def close_window() -> None:
+    """Release the shared window while its X display still exists. Merely finalizing it isn't
+    enough: the object itself, freed later at interpreter shutdown, talks to the X server too, and
+    once theseus's own Xvfb has gone Xlib ends the process with exit code 1."""
+    global _window
+    if _window is not None:
+        _window.Finalize()
+        _window = None  # the last reference: VTK frees the window now, display still up
 
 
 def _cells(indices: np.ndarray, per_cell: int) -> vtkCellArray:
