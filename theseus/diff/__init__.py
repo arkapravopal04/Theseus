@@ -41,6 +41,8 @@ class Finding:
     # A consequence of another finding (corners dragged along, neighbouring faces re-trimmed): never a
     # change in its own right, never the headline, never graded "changed".
     side_effect: bool = False
+    # Assemblies: the part this finding is about, as the report names it ("Bracket:1").
+    part: str | None = None
 
 
 SUMMARY_KINDS = ("vertices", "retrim")

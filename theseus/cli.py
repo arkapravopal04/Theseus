@@ -227,8 +227,13 @@ def _setup(args) -> int:
     import subprocess
 
     if args.target in (None, "ai"):
-        from theseus.setup_flow import run_check, run_setup
+        from theseus.setup_flow import run_check, run_remove, run_setup
 
+        if args.remove:
+            if args.target != "ai":
+                print("error: --remove works with `theseus setup ai --remove` only.", file=sys.stderr)
+                return EXIT_ERROR
+            return run_remove()
         if args.check:
             return run_check()
         return run_setup(only=args.target, yes=args.yes)
@@ -395,7 +400,7 @@ def _parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("setup", help="set up git, GitHub and your AI tools in one go (or just one of them)",
                        description="With no target: finds git, GitHub and AI tools (Claude, Cursor, VS Code, "
-                       "Windsurf) and sets each one up after asking. git: make `git diff` and `git log -p` show CAD "
+                       "Windsurf, Cline, Codex, Gemini CLI and more) and sets each one up after asking. git: make `git diff` and `git log -p` show CAD "
                        "changes as readable text. github: add the workflow that comments on pull requests. "
                        "ai: let your AI tools read and compare CAD files.")
     p.add_argument("target", nargs="?", choices=["git", "github", "ai"], default=None,
@@ -404,6 +409,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--yes", "-y", action="store_true", help="do every suggested step without asking")
     p.add_argument("--force", action="store_true", help="github: replace an existing workflow file")
     p.add_argument("--check", action="store_true", help="check what's set up and working, change nothing")
+    p.add_argument("--remove", action="store_true",
+                   help="ai: take this theseus back out of your AI tools (entries from other installs stay)")
     p.set_defaults(run=_setup)
 
     p = sub.add_parser("doctor", help="check that git, GitHub and your AI tools are set up and working",

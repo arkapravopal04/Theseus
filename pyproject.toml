@@ -59,8 +59,14 @@ Issues = "https://github.com/arkapravopal04/Theseus/issues"
 [project.scripts]
 theseus = "theseus.cli:main"
 
+[project.gui-scripts]
+theseus-launch = "theseus.launch:main"  # the desktop shortcut: the drop page, no terminal window
+
 [tool.setuptools.dynamic]
 version = { attr = "theseus.__version__" }
 
 [tool.setuptools.packages.find]
 include = ["theseus*"]
+
+[tool.setuptools.package-data]
+theseus = ["vendor/three/*"]  # three.js for the 3D view, built into each page so it works offline

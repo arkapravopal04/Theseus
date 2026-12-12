@@ -223,10 +223,12 @@ def detect_motion(old: Model, new: Model, old_metrics: dict, new_metrics: dict) 
 
     size = float(np.ptp(np.vstack([src, dst]), axis=0).max()) or 1.0
     best = None  # (|angle|, rot, t)
+    fits = []  # every candidate whose points land: (rot, t)
     for rot, t in _candidates(old_metrics, new_metrics):
         rot, t, err = _icp(src, dst, rot, t)
         if err > size * 1e-6 + 1e-6:
             continue
+        fits.append((rot, t))
         _, angle = _rotation_axis_angle(rot)
         if best is not None and abs(angle) >= best[0]:
             continue
@@ -234,8 +236,16 @@ def detect_motion(old: Model, new: Model, old_metrics: dict, new_metrics: dict) 
         # flipped 180° about a diagonal): keep the smallest one that verifies.
         if compare(_transformed(old, rot, t), new).identical:
             best = (abs(angle), rot, t)
-            if best[0] <= 1e-9:
+    if best is not None:
+        # Symmetric part: another, different turn lands it exactly too. Then the files can't say
+        # which was done (a plate flipped upside down is the same geometry as the plate moved), so
+        # the report says so instead of stating the simplest move as fact.
+        for rot, t in fits:
+            if np.abs(rot - best[1]).max() > 1e-3 and compare(_transformed(old, rot, t), new).identical:
+                symmetric = True
                 break
+        else:
+            symmetric = False
     if best is None:
         mirror = _detect_mirror(old, new, old_metrics, new_metrics, src, dst, compare, size)
         return {"kind": "mirror", "mirror": mirror} if mirror else None
@@ -244,6 +254,8 @@ def detect_motion(old: Model, new: Model, old_metrics: dict, new_metrics: dict) 
     if motion["kind"] == "translation":
         # The fitted t and the centre-of-mass shift agree; the latter is the less noisy figure.
         motion["translation"] = [float(v) for v in shift]
+    if symmetric:
+        motion["symmetric"] = True
     return motion
 
 

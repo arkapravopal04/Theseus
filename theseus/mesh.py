@@ -31,43 +31,107 @@ def extract_mesh(source: Model | TopoDS_Shape, deflection: float = 0.5) -> tuple
     return vertices, faces
 
 
+def _face_triangles(face) -> np.ndarray | None:
+    """One face's triangles as an (M, 3, 3) array of corner points, wound outward; None if unmeshed."""
+    loc = TopLoc_Location()
+    tri = BRep_Tool.Triangulation_s(face, loc)
+    if tri is None or tri.NbTriangles() == 0:
+        return None
+    # Each node once (a triangle shares its corners with its neighbours), then indexed.
+    nodes = np.array([tri.Node(i).Coord() for i in range(1, tri.NbNodes() + 1)], dtype=float)
+    if not loc.IsIdentity():
+        trsf = loc.Transformation()
+        rows = np.array([[trsf.Value(r, c) for c in range(1, 5)] for r in range(1, 4)])
+        nodes = nodes @ rows[:, :3].T + rows[:, 3]
+    corners = np.array([tri.Triangle(i).Get() for i in range(1, tri.NbTriangles() + 1)], dtype=int) - 1
+    if face.Orientation() == TopAbs_REVERSED:
+        # OCCT stores triangulation node order in the face's natural (FORWARD) sense regardless
+        # of topological orientation — a REVERSED face needs its winding flipped or its outward
+        # normal points the wrong way, which breaks anything relying on consistent winding (mesh
+        # volume, backface culling in some viewers).
+        corners = corners[:, [0, 2, 1]]
+    return nodes[corners]
+
+
 def tessellate(shape: TopoDS_Shape, deflection: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, list]:
     """Like extract_mesh for a B-rep, plus which B-rep face each triangle came from:
-    (vertices, faces, face_index per triangle, list of TopoDS_Face)."""
-    BRepMesh_IncrementalMesh(shape, deflection)
+    (vertices, faces, face_index per triangle, list of TopoDS_Face). Every triangle has its own
+    three vertices (no welding across triangles)."""
+    BRepMesh_IncrementalMesh(shape, deflection, False, 0.5, True)  # every core: meshing is per face
 
-    vertices: list[tuple[float, float, float]] = []
-    faces: list[tuple[int, int, int]] = []
-    owners: list[int] = []
+    pieces: list[np.ndarray] = []
+    owners: list[np.ndarray] = []
     brep_faces: list = []
-
     exp = TopExp_Explorer(shape, TopAbs_FACE)
     while exp.More():
         face = TopoDS.Face(exp.Current())
-        loc = TopLoc_Location()
-        tri = BRep_Tool.Triangulation_s(face, loc)
-        if tri is not None:
-            trsf = loc.Transformation()
-            reversed_face = face.Orientation() == TopAbs_REVERSED
-            for i in range(1, tri.NbTriangles() + 1):
-                n1, n2, n3 = tri.Triangle(i).Get()
-                if reversed_face:
-                    # OCCT stores triangulation node order in the face's natural (FORWARD)
-                    # sense regardless of topological orientation — a REVERSED face needs
-                    # its winding flipped or its outward normal points the wrong way, which
-                    # breaks anything relying on consistent winding (mesh volume, backface
-                    # culling in some viewers).
-                    n1, n2, n3 = n1, n3, n2
-                base = len(vertices)
-                for idx in (n1, n2, n3):
-                    p = tri.Node(idx).Transformed(trsf)
-                    vertices.append((p.X(), p.Y(), p.Z()))
-                faces.append((base, base + 1, base + 2))
-                owners.append(len(brep_faces))
-            brep_faces.append(face)
         exp.Next()
+        triangles = _face_triangles(face)
+        if triangles is None:
+            continue
+        pieces.append(triangles)
+        owners.append(np.full(len(triangles), len(brep_faces), dtype=int))
+        brep_faces.append(face)
 
-    if not vertices:
+    if not pieces:
         return np.zeros((0, 3)), np.zeros((0, 3), dtype=int), np.zeros(0, dtype=int), []
+    vertices = np.concatenate(pieces).reshape(-1, 3)
+    faces = np.arange(len(vertices), dtype=int).reshape(-1, 3)
+    return vertices, faces, np.concatenate(owners), brep_faces
 
-    return np.array(vertices), np.array(faces, dtype=int), np.array(owners, dtype=int), brep_faces
+
+def _trsf_rows(trsf) -> np.ndarray:
+    return np.array([[trsf.Value(r, c) for c in range(1, 5)] for r in range(1, 4)])
+
+
+def assembly_bodies(model: Model) -> list[tuple[object, list]]:
+    """[(a definition's body, [the gp_Trsf of each copy])] for an assembly: what to draw, each
+    definition once. As for one shape (see part_of), only solids when there are any."""
+    from OCP.BRep import BRep_Builder
+    from OCP.TopAbs import TopAbs_SOLID
+    from OCP.TopoDS import TopoDS_Compound
+
+    has_solids = TopExp_Explorer(model.shape, TopAbs_SOLID).More()
+    out: dict[str, tuple[object, list]] = {}
+    for part in model.parts:
+        if part.definition not in out:
+            body = part.local
+            if has_solids:
+                body = TopoDS_Compound()
+                builder = BRep_Builder()
+                builder.MakeCompound(body)
+                exp = TopExp_Explorer(part.local, TopAbs_SOLID)
+                while exp.More():
+                    builder.Add(body, exp.Current())
+                    exp.Next()
+            out[part.definition] = (body, [])
+        out[part.definition][1].append(part.trsf)
+    return list(out.values())
+
+
+def assembly_pieces(model: Model, deflection: float) -> list[tuple[object, np.ndarray, np.ndarray]]:
+    """[(a definition's body, its triangles' vertices in its own coordinates, (copies, 3, 4) placements)]:
+    each part definition meshed and read once, for drawing at every place it's used."""
+    from OCP.BRep import BRep_Builder
+    from OCP.TopoDS import TopoDS_Compound
+
+    bodies = assembly_bodies(model)
+    everything = TopoDS_Compound()
+    builder = BRep_Builder()
+    builder.MakeCompound(everything)
+    for body, _ in bodies:
+        builder.Add(everything, body)
+    BRepMesh_IncrementalMesh(everything, deflection, False, 0.5, True)  # all definitions at once, every core
+    out = []
+    for body, placements in bodies:
+        local, _, _, _ = tessellate(body, deflection)  # already meshed: this only reads it
+        out.append((body, local, np.array([_trsf_rows(trsf) for trsf in placements]).reshape(-1, 3, 4)))
+    return out
+
+
+def placed(local: np.ndarray, rows: np.ndarray) -> np.ndarray:
+    """Points (..., 3) in a definition's own coordinates, at each of its placements, one after another."""
+    flat = local.reshape(-1, 3)
+    return np.concatenate([flat @ r[:, :3].T + r[:, 3] for r in rows]).reshape(-1, *local.shape[1:]) \
+        if len(rows) else np.zeros((0, *local.shape[1:]))
+

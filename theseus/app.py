@@ -14,19 +14,23 @@ import html
 import json
 import mimetypes
 import os
+import re
 import secrets
 import shutil
 import tempfile
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import theseus
+from theseus import style
 from theseus.compare import DEFAULT_THRESHOLDS, Thresholds
 from theseus.formats import extensions
 from theseus.local import compare_files, summary_lines
 
 MAX_UPLOAD_MB = 500
+_JOB = re.compile(r"^[A-Za-z0-9_-]{1,64}$")  # the page's name for one comparison, to ask how it's going
 
 
 class App:
@@ -37,6 +41,9 @@ class App:
         self.thresholds, self.units, self.technical = thresholds, units, technical
         self._lock = threading.Lock()
         self._count = 0
+        self.jobs: dict[str, dict] = {}  # job -> {"stage": ..., "summary": [...] once the text is ready}
+        self.last_seen = time.monotonic()  # the last request from a browser
+        self.busy = 0                      # comparisons running now
         app = self
 
         class Handler(_Handler):
@@ -56,15 +63,52 @@ class App:
         finally:
             self.close()
 
+    def serve_until_idle(self, idle_s: float, check_s: float = 15.0) -> None:
+        """serve_forever(), but stop once no page has asked for anything for idle_s seconds and no
+        comparison is running. For the desktop shortcut, which has no terminal to press Ctrl+C in:
+        an open drop page pings every minute, so this only happens after its tab is closed."""
+        stop = threading.Event()
+
+        def watch() -> None:
+            while not stop.wait(check_s):
+                with self._lock:
+                    idle = not self.busy and time.monotonic() - self.last_seen > idle_s
+                if idle:
+                    self.server.shutdown()
+                    return
+
+        threading.Thread(target=watch, daemon=True).start()
+        try:
+            self.serve_forever()
+        finally:
+            stop.set()
+
     def close(self) -> None:
         self.server.server_close()
         shutil.rmtree(self.workdir, ignore_errors=True)
 
-    def compare(self, uploads: dict[str, tuple[str, bytes]], technical: bool | None = None) -> dict:
-        """uploads: field ("old"/"new") -> (file name, content). Returns the JSON for the page.
-        technical: the face-level wording instead of plain sentences (default: the app's setting)."""
-        technical = self.technical if technical is None else technical
+    def progress(self, job: str) -> dict | None:
+        """How comparison `job` is going: {"stage": "loading" | "comparing" | "drawing",
+        "summary": the text answer once it exists, before the pictures}. None if unknown."""
         with self._lock:
+            state = self.jobs.get(job)
+            return dict(state) if state is not None else None
+
+    def compare(self, uploads: dict[str, tuple[str, bytes]], technical: bool | None = None,
+                job: str | None = None) -> dict:
+        """uploads: field ("old"/"new") -> (file name, content). Returns the JSON for the page.
+        technical: the face-level wording instead of plain sentences (default: the app's setting).
+        job: the page's name for this comparison, for progress() while it runs."""
+        technical = self.technical if technical is None else technical
+
+        def update(**changes) -> None:
+            if job:
+                with self._lock:
+                    self.jobs.setdefault(job, {"stage": "loading", "summary": None}).update(changes)
+
+        update(stage="loading")
+        with self._lock:
+            self.busy += 1
             self._count += 1
             run = f"r{self._count}"
         upload_dir = os.path.join(self.workdir, "uploads", run)
@@ -84,9 +128,16 @@ class App:
                 names["old"] += " (old)"
             report, results, errors = compare_files(paths["old"], paths["new"], out_dir, units=self.units,
                                                     thresholds=self.thresholds, names=(names["old"], names["new"]),
-                                                    technical=technical)
+                                                    technical=technical,
+                                                    on_text=lambda lines: update(summary=lines),
+                                                    on_stage=lambda stage: update(stage=stage))
         finally:
             shutil.rmtree(upload_dir, ignore_errors=True)  # the uploads; the report folder stays
+            with self._lock:
+                self.busy -= 1
+                self.last_seen = time.monotonic()
+                if job:
+                    self.jobs.pop(job, None)
         return {"report": f"/{self.token}/{run}/report.html",
                 "summary": summary_lines(results, {}, self.thresholds, technical), "errors": errors}
 
@@ -128,14 +179,26 @@ class _Handler(BaseHTTPRequestHandler):
         """The path after the token, or None if the token is missing or wrong."""
         path = urllib.parse.urlsplit(self.path).path
         prefix = f"/{self.owner.token}/"
-        return path[len(prefix):] if path.startswith(prefix) else None
+        if not path.startswith(prefix):
+            return None
+        with self.owner._lock:
+            self.owner.last_seen = time.monotonic()
+        return path[len(prefix):]
 
     def do_GET(self):
         rest = self._route()
         if rest is None:
             return self._send(404, b"not found", "text/plain")
+        if rest == "ping":  # the open drop page saying it's still there
+            return self._send(204, b"", "text/plain")
+        if rest == "progress":
+            job = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("job", [""])[0]
+            state = self.owner.progress(job) if _JOB.match(job) else None
+            return self._json(200, state or {"stage": None, "summary": None})
         if rest == "":
-            page = _PAGE.replace("{version}", html.escape(theseus.__version__)).replace(
+            page = _PAGE.replace("{base}", style.BASE_CSS).replace("{favicon}", style.FAVICON).replace(
+                "{theme_script}", style.THEME_SCRIPT).replace(
+                "{header}", style.header("v" + html.escape(theseus.__version__) + " · runs on this computer")).replace(
                 "{accept}", ",".join(extensions())).replace("{max_mb}", str(MAX_UPLOAD_MB))
             return self._send(200, page.encode(), "text/html; charset=utf-8")
         # A finished report or one of its images/viewer.
@@ -163,7 +226,8 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             technical = query["technical"][0] == "1" if "technical" in query else None
-            self._json(200, self.owner.compare(uploads, technical))
+            job = query.get("job", [""])[0]
+            self._json(200, self.owner.compare(uploads, technical, job if _JOB.match(job) else None))
         except Exception as e:  # report it on the page rather than leave it spinning
             self._json(500, {"error": f"comparison failed: {e}"})
 
@@ -171,46 +235,58 @@ class _Handler(BaseHTTPRequestHandler):
 _PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>theseus — compare CAD files</title>
+{favicon}
+{theme_script}
 <style>
-:root { --bg:#f6f7f9; --card:#fff; --text:#111827; --muted:#6b7280; --line:#d1d5db; --accent:#2563eb; --hover:#eff6ff; }
-@media (prefers-color-scheme: dark) { :root { --bg:#0f1115; --card:#171a21; --text:#e5e7eb; --muted:#9ca3af;
-  --line:#374151; --accent:#60a5fa; --hover:#1e293b; } }
-* { box-sizing:border-box; }
-body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 system-ui, sans-serif; }
-main { max-width:860px; margin:0 auto; padding:32px 16px; }
-h1 { margin:0 0 4px; font-size:24px; } p.lead { color:var(--muted); margin:0 0 24px; }
-.drops { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+{base}
+main { max-width:880px; margin:0 auto; padding:16px 20px 40px; }
+h1 { margin:0 0 6px; font-size:26px; font-weight:650; letter-spacing:-0.3px; }
+p.lead { color:var(--muted); margin:0 0 24px; max-width:620px; }
+.drops { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
 @media (max-width:640px) { .drops { grid-template-columns:1fr; } }
-.drop { background:var(--card); border:2px dashed var(--line); border-radius:12px; padding:28px 16px; text-align:center;
-  cursor:pointer; min-height:150px; display:flex; flex-direction:column; justify-content:center; gap:6px; }
-.drop.over { border-color:var(--accent); background:var(--hover); }
-.drop.has { border-style:solid; border-color:var(--accent); }
-.drop strong { font-size:16px; } .drop .file { color:var(--accent); word-break:break-all; } .drop .hint { color:var(--muted); font-size:13px; }
-.option { margin-left:14px; color:var(--muted); font-size:14px; }
-button { margin-top:20px; font:inherit; font-weight:600; padding:10px 22px; border:0; border-radius:8px;
-  background:var(--accent); color:#fff; cursor:pointer; } button:disabled { opacity:.45; cursor:default; }
-#status { margin-top:16px; } #status ul { padding-left:20px; } .error { color:#dc2626; }
+.drop { background:var(--sheet); border:1.5px dashed var(--dash); border-radius:10px; padding:26px 16px; text-align:center;
+  cursor:pointer; min-height:160px; display:flex; flex-direction:column; justify-content:center; align-items:center; gap:6px;
+  transition:border-color .15s, background .15s; }
+.drop:hover { border-color:var(--ink); }
+.drop.over { border-color:var(--accent); background:var(--drop-over); }
+.drop.has { border-style:solid; border-color:var(--ink); }
+#drop-new.has { border-color:var(--accent); }
+.drop .label { font:600 11px var(--mono); letter-spacing:1.2px; color:var(--muted); }
+.drop .file { font:15px var(--mono); color:var(--link); word-break:break-all; }
+.drop.has .file { color:var(--ink); }
+.drop .hint { color:var(--muted); font-size:13px; }
+.actions { display:flex; align-items:center; gap:16px; flex-wrap:wrap; margin-top:16px; }
+#go { flex:1; min-width:200px; padding:12px 22px; font-size:16px; }
+.option { color:var(--muted); font-size:14px; display:flex; align-items:center; gap:6px; }
+#status { margin-top:18px; }
+#status .card { padding:14px 18px; }
+#status ul { margin:0 0 12px; padding-left:20px; } #status li { margin:4px 0; }
+.took { color:var(--muted); margin-left:10px; font-family:var(--mono); font-size:13px; }
+.clock, .took { font-variant-numeric:tabular-nums; } .clock { font-family:var(--mono); }
+.error { color:var(--deleted); }
 .spinner { display:inline-block; width:14px; height:14px; border:2px solid var(--line); border-top-color:var(--accent);
-  border-radius:50%; animation:spin 0.8s linear infinite; vertical-align:-2px; margin-right:6px; }
+  border-radius:50%; animation:spin 0.8s linear infinite; vertical-align:-2px; margin-right:8px; }
 @keyframes spin { to { transform:rotate(360deg); } }
-footer { color:var(--muted); font-size:13px; margin-top:32px; }
+footer { margin-top:36px; border-top:1px solid var(--line); padding-top:14px; }
 input[type=file] { display:none; }
-a.open { display:inline-block; padding:9px 18px; border-radius:8px; background:var(--accent); color:#fff; text-decoration:none; font-weight:600; }
 </style></head>
 <body><main>
+{header}
 <h1>Compare two CAD files</h1>
 <p class="lead">Drop the old and the new version of a part. You'll see what changed in plain words: which hole got wider, which wall moved, by how much.</p>
 <div class="drops">
-  <label class="drop" id="drop-old"><strong>Old version</strong><span class="file">drop a file or click to choose</span>
-    <span class="hint">optional — leave empty to just look at the new file</span><input type="file" id="old" accept="{accept}"></label>
-  <label class="drop" id="drop-new"><strong>New version</strong><span class="file">drop a file or click to choose</span>
+  <label class="drop" id="drop-old"><span class="label">OLD VERSION</span><span class="file">drop a file or click to choose</span>
+    <span class="hint">optional: leave empty to just look at the new file</span><input type="file" id="old" accept="{accept}"></label>
+  <label class="drop" id="drop-new"><span class="label">NEW VERSION</span><span class="file">drop a file or click to choose</span>
     <span class="hint">STEP, IGES, BREP, STL, 3MF, OBJ, PLY, OFF, GLB</span><input type="file" id="new" accept="{accept}"></label>
 </div>
-<button id="go" disabled>Compare</button>
-<label class="option"><input type="checkbox" id="technical"> Technical wording (faces, planes, offsets)</label>
+<div class="actions">
+  <button class="btn" id="go" disabled>Compare</button>
+  <label class="option"><input type="checkbox" id="technical"> Technical wording (faces, planes, offsets)</label>
+</div>
 <div id="status"></div>
-<footer>theseus {version} · Runs entirely on this computer: files are compared locally and deleted afterwards;
-nothing is uploaded anywhere. Up to {max_mb} MB per comparison.</footer>
+<footer>Runs entirely on this computer: files are compared locally and deleted afterwards; nothing is uploaded
+anywhere. Up to {max_mb} MB per comparison.</footer>
 </main>
 <script>
 const files = { old: null, new: null };
@@ -234,22 +310,51 @@ for (const which of ["old", "new"]) {
     else if (dropped.length === 1) set(which, dropped[0]);
   });
 }
+setInterval(() => fetch("ping").catch(() => {}), 60000);  // keeps a shortcut-started theseus running while this page is open
 function escape(s) { const d = document.createElement("div"); d.textContent = s; return d.innerHTML; }
+const STAGES = { loading: "Reading the files", comparing: "Comparing the shapes", drawing: "Drawing the pictures" };
+function clock(ms) {  // m:ss.hh, hundredths, like a phone's stopwatch
+  const s = Math.floor(ms / 1000);
+  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0") + "." + String(Math.floor(ms % 1000 / 10)).padStart(2, "0");
+}
+function list(lines) { return lines && lines.length ? "<ul>" + lines.map(s => "<li>" + escape(s) + "</li>").join("") + "</ul>" : ""; }
 go.addEventListener("click", async () => {
   const form = new FormData();
   for (const which of ["old", "new"]) if (files[which]) form.append(which, files[which], files[which].name);
   go.disabled = true;
-  status.innerHTML = '<span class="spinner"></span>Comparing… (large or complex parts can take a minute)';
+  const job = Math.random().toString(36).slice(2) + Date.now().toString(36), started = Date.now();
+  let state = { stage: "loading", summary: null }, polling = false;
+  const show = () => {
+    const step = STAGES[state.stage] || "Sending the files";
+    status.innerHTML = '<div class="card">' + list(state.summary) + '<p style="margin:0"><span class="spinner"></span>' + step +
+      '… <span class="clock">' + clock(Date.now() - started) + "</span>" +
+      (state.summary ? " — the result above is ready; the pictures follow" : "") + "</p></div>";
+  };
+  show();
+  let ticking = true;  // the clock runs every frame; the page itself is redrawn once a second
+  const tick = () => { if (!ticking) return; const c = status.querySelector(".clock");
+    if (c) c.textContent = clock(Date.now() - started); requestAnimationFrame(tick); };
+  requestAnimationFrame(tick);
+  const timer = setInterval(async () => {
+    show();
+    if (polling) return;
+    polling = true;
+    try { const r = await fetch("progress?job=" + job); if (r.ok) { const s = await r.json(); if (s.stage) state = s; } }
+    catch (e) {} finally { polling = false; }
+  }, 1000);
   try {
     const technical = document.getElementById("technical").checked ? "1" : "0";
-    const response = await fetch("compare?technical=" + technical, { method: "POST", body: form });
+    const response = await fetch("compare?technical=" + technical + "&job=" + job, { method: "POST", body: form });
+    clearInterval(timer); ticking = false;
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || response.statusText);
     const items = data.summary.concat(data.errors).map(s => "<li>" + escape(s) + "</li>").join("");
-    status.innerHTML = (items ? "<ul>" + items + "</ul>" : "") +
-      '<p><a class="open" href="' + data.report + '">Open the full report →</a></p>';
+    status.innerHTML = '<div class="card">' + (items ? "<ul>" + items + "</ul>" : "") +
+      '<a class="btn" href="' + data.report + '">Open the full report →</a> <span class="took">took ' +
+      clock(Date.now() - started) + "</span></div>";
   } catch (err) {
-    status.innerHTML = '<p class="error">' + escape(String(err.message || err)) + "</p>";
+    clearInterval(timer); ticking = false;
+    status.innerHTML = '<div class="card"><p class="error" style="margin:0">' + escape(String(err.message || err)) + "</p></div>";
   } finally {
     go.disabled = !files.new && !files.old;
   }

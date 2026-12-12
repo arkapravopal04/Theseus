@@ -13,6 +13,12 @@ from theseus import setup_flow as sf
 ARGV = [sys.executable]  # a command that exists
 
 
+@pytest.fixture(autouse=True)
+def _no_real_memory(tmp_path, monkeypatch):
+    """setup ai remembers replaced entries in theseus's data folder: a temporary one here."""
+    monkeypatch.setattr(sf, "_replaced_file", lambda: str(tmp_path / "replaced.json"))
+
+
 @pytest.fixture
 def home(tmp_path):
     h = tmp_path / "home"
@@ -139,3 +145,144 @@ def test_vscode_link_is_the_documented_redirect():
     assert inner.startswith("vscode:mcp/install?")
     config = json.loads(urllib.parse.unquote(inner.split("?", 1)[1]))
     assert config == {"name": "theseus", "type": "stdio", "command": "theseus", "args": ["mcp"]}
+
+
+def test_cursor_link_is_the_documented_format():
+    import base64
+    link = sf.cursor_install_link()
+    assert link.startswith("https://cursor.com/en/install-mcp?name=theseus&config=")
+    encoded = urllib.parse.unquote(link.split("config=", 1)[1])
+    assert json.loads(base64.b64decode(encoded)) == {"command": "theseus", "args": ["mcp"]}
+
+
+def test_readme_buttons_match_the_links():
+    readme = open(os.path.join(os.path.dirname(__file__), "..", "README.md"), encoding="utf-8").read()
+    assert f"]({sf.cursor_install_link()})" in readme
+    assert f"]({sf.vscode_install_link()})" in readme
+
+
+def test_remove_takes_out_only_this_installs_entry(home):
+    h, env = home
+    (h / ".cursor").mkdir()
+    cfg = h / ".cursor" / "mcp.json"
+    cfg.write_text(json.dumps({"mcpServers": {"other": {"command": "x"}}}))
+    client = _clients(env)["Cursor"]
+    sf.wire_ai_client(client, ARGV)
+    kind, text = sf.unwire_ai_client(client, ARGV)
+    assert kind == "ok" and "removed" in text
+    assert json.loads(cfg.read_text()) == {"mcpServers": {"other": {"command": "x"}}}
+    assert sf.unwire_ai_client(client, ARGV)[0] == "skip"  # nothing left to remove
+
+    sf.wire_ai_client(client, ["C:/elsewhere/theseus.exe"])  # another install's entry stays
+    kind, text = sf.unwire_ai_client(client, ARGV)
+    assert kind == "skip" and "another install" in text
+    assert "theseus" in json.loads(cfg.read_text())["mcpServers"]
+
+
+def test_remove_leaves_unreadable_config_alone(home):
+    h, env = home
+    (h / ".cursor").mkdir()
+    cfg = h / ".cursor" / "mcp.json"
+    cfg.write_text("{ // a comment\n}")
+    assert sf.unwire_ai_client(_clients(env)["Cursor"], ARGV)[0] == "skip"
+    assert cfg.read_text() == "{ // a comment\n}"
+
+
+def test_remove_puts_back_the_install_that_was_there_before(home, tmp_path):
+    h, env = home
+    (h / ".cursor").mkdir()
+    cfg = h / ".cursor" / "mcp.json"
+    other = tmp_path / "pipx" / "theseus.exe"
+    other.parent.mkdir()
+    other.write_text("")
+    cfg.write_text(json.dumps({"mcpServers": {"theseus": {"command": str(other), "args": ["mcp"]}}}))
+    client = _clients(env)["Cursor"]
+    assert "updated" in sf.wire_ai_client(client, ARGV)[1]
+    kind, text = sf.unwire_ai_client(client, ARGV)
+    assert kind == "ok" and "switched theseus back" in text
+    assert json.loads(cfg.read_text())["mcpServers"]["theseus"] == {"command": str(other), "args": ["mcp"]}
+    assert not (tmp_path / "replaced.json").exists()
+
+
+def test_remove_does_not_put_back_an_install_that_is_gone(home, tmp_path):
+    h, env = home
+    (h / ".cursor").mkdir()
+    cfg = h / ".cursor" / "mcp.json"
+    cfg.write_text(json.dumps({"mcpServers": {"theseus": {"command": str(tmp_path / "gone.exe"), "args": ["mcp"]}}}))
+    client = _clients(env)["Cursor"]
+    sf.wire_ai_client(client, ARGV)
+    assert "removed" in sf.unwire_ai_client(client, ARGV)[1]
+    assert json.loads(cfg.read_text())["mcpServers"] == {}
+
+
+def test_finds_the_other_ai_tools_by_their_folders(home):
+    h, env = home
+    vscode = sf._app_user_dir(env, str(h), "Code")
+    cursor_user = sf._app_user_dir(env, str(h), "Cursor")
+    os.makedirs(os.path.join(vscode, "globalStorage", "saoudrizwan.claude-dev"))
+    os.makedirs(os.path.join(cursor_user, "globalStorage", "rooveterinaryinc.roo-cline"))
+    os.makedirs(sf._app_user_dir(env, str(h), "Code - Insiders"))
+    (h / ".gemini").mkdir()
+    (h / ".gemini" / "settings.json").write_text("{}")
+    for folder in (".codex", ".kiro", ".lmstudio", ".copilot", os.path.join(".aws", "amazonq")):
+        os.makedirs(h / folder)
+    found = _clients(env)
+    assert found["Cline"].path.endswith(os.path.join("saoudrizwan.claude-dev", "settings", "cline_mcp_settings.json"))
+    assert found["Roo Code (Cursor)"].path.endswith(os.path.join("settings", "mcp_settings.json"))
+    assert found["VS Code Insiders"].key == "servers"
+    assert found["Gemini CLI"].path == str(h / ".gemini" / "settings.json")
+    assert found["Codex"].fmt == "toml"
+    assert found["Kiro"].path == str(h / ".kiro" / "settings" / "mcp.json")
+    assert {"LM Studio", "Amazon Q", "Copilot CLI"} <= set(found)
+    assert found["Copilot CLI"].entry(ARGV)["type"] == "stdio"
+
+
+def test_gemini_folder_alone_is_not_gemini_cli(home):
+    h, env = home
+    (h / ".gemini").mkdir()  # Antigravity makes this folder too
+    assert "Gemini CLI" not in _clients(env)
+
+
+def test_codex_toml_keeps_everything_else(home):
+    h, env = home
+    (h / ".codex").mkdir()
+    cfg = h / ".codex" / "config.toml"
+    original = 'model = "o3"  # mine\n\n[mcp_servers.other]\ncommand = "x"\nargs = ["y"]\n'
+    cfg.write_text(original)
+    client = _clients(env)["Codex"]
+    argv = [r"C:\Users\me\theseus's\theseus.exe"]  # a quote in the path must survive
+    assert sf.wire_ai_client(client, argv)[0] == "ok"
+    import tomllib
+
+    data = tomllib.loads(cfg.read_text())
+    assert data["model"] == "o3" and data["mcp_servers"]["other"] == {"command": "x", "args": ["y"]}
+    assert data["mcp_servers"]["theseus"] == {"command": argv[0], "args": ["mcp"]}
+    assert sf.wire_ai_client(client, argv)[0] == "skip"
+    assert sf.ai_client_status(client, argv)[0] == "ok" or "gone" in sf.ai_client_status(client, argv)[1]
+    assert sf.unwire_ai_client(client, argv)[0] == "ok"
+    assert cfg.read_text() == original
+
+
+def test_codex_replacing_an_entry_keeps_its_place(home):
+    h, env = home
+    (h / ".codex").mkdir()
+    cfg = h / ".codex" / "config.toml"
+    cfg.write_text('[mcp_servers.theseus]\ncommand = "old"\nargs = ["mcp"]\n\n[mcp_servers.theseus.env]\nA = "1"\n\n[profiles.x]\nmodel = "y"\n')
+    assert sf.wire_ai_client(_clients(env)["Codex"], ARGV)[0] == "ok"
+    import tomllib
+
+    text = cfg.read_text()
+    data = tomllib.loads(text)
+    assert data["mcp_servers"]["theseus"] == {"command": ARGV[0], "args": ["mcp"]}
+    assert data["profiles"] == {"x": {"model": "y"}}
+    assert text.index("mcp_servers.theseus") < text.index("profiles.x")
+
+
+def test_invalid_toml_is_left_alone(home):
+    h, env = home
+    (h / ".codex").mkdir()
+    cfg = h / ".codex" / "config.toml"
+    cfg.write_text("this is = = not toml")
+    kind, text = sf.wire_ai_client(_clients(env)["Codex"], ARGV)
+    assert kind == "bad" and "left" in text
+    assert cfg.read_text() == "this is = = not toml"

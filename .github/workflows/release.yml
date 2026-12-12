@@ -46,3 +46,19 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: dist, path: dist/ }
       - uses: pypa/gh-action-pypi-publish@release/v1
+
+  installer:
+    # Theseus-Setup.exe (the double-click installer) and the one-line install scripts, attached to
+    # the GitHub release. After PyPI, since the installer downloads theseus-cad from there.
+    needs: [release, pypi]
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: choco install innosetup -y --no-progress
+      - run: powershell -ExecutionPolicy Bypass -File installer\windows\build.ps1
+      - name: Attach to the release
+        env: { GH_TOKEN: '${{ github.token }}' }
+        shell: bash
+        run: gh release upload "$GITHUB_REF_NAME" installer/windows/dist/Theseus-Setup.exe installer/install.ps1 installer/install.sh

@@ -29,6 +29,50 @@ def _listed(precise: dict | None) -> list[dict]:
     return [f for f in findings if not is_side_effect(f) and f.get("kind") != "retrim"][:MAX_MARKERS]
 
 
+COARSER = (4, 16, 64)  # how much coarser the 3D page's meshes may be drawn than the pictures
+
+
+def _forget_mesh(model: Model) -> None:
+    """Drop the model's triangles, so it can be meshed again more coarsely (OpenCascade keeps a
+    finer mesh it already has)."""
+    from OCP.BRepTools import BRepTools
+
+    from theseus.mesh import assembly_bodies
+
+    for body in ([b for b, _ in assembly_bodies(model)] if model.parts else [model.shape]):
+        BRepTools.Clean_s(body)
+
+
+def _within_viewer_budget(views: dict, models, deflection: float) -> dict | None:
+    """The views, light enough for the 3D page. A big assembly's full-detail meshes are too heavy
+    for a browser; then the models are drawn again, more coarsely, for the page alone (the pictures
+    are already drawn). None if even the coarsest is too heavy."""
+    if triangle_count(*views.values()) <= MAX_TRIANGLES:
+        return views
+    models = [m for m in models if m is not None and m.kind == "brep"]
+
+    def drawn_from(layer):
+        for model in models:
+            geometry = model.cache.get(("layer", deflection))
+            if geometry is not None and geometry[0] is layer.vertices:
+                return model
+        return None
+
+    for factor in COARSER:
+        for model in models:
+            _forget_mesh(model)
+        lighter = {}
+        for name, layers in views.items():
+            lighter[name] = []
+            for layer in layers:
+                model = drawn_from(layer)
+                lighter[name].append(layer if model is None else
+                                     model_layer(model, deflection * factor, colour=layer.colour, opacity=layer.opacity))
+        if triangle_count(*lighter.values()) <= MAX_TRIANGLES:
+            return lighter
+    return None
+
+
 def finding_markers(precise: dict | None) -> list[Marker]:
     """Numbered markers for the changes the report lists, with the same numbers, where they have a place."""
     return [Marker(tuple(f["at"]), str(i + 1)) for i, f in enumerate(_listed(precise)) if f.get("at")]
@@ -104,7 +148,8 @@ def render_file_images(old: Model | None, new: Model | None, precise: dict | Non
             os.remove(views_path)  # a reused folder mustn't keep a sheet of some earlier change
         views["diff"] = layers
 
-    if viewer and triangle_count(*views.values()) <= MAX_TRIANGLES:
+    views = _within_viewer_budget(views, (old, new), deflection) if viewer else None
+    if views is not None:
         findings = [] if precise and precise.get("motion") else numbered_findings(precise)
         write_viewer(os.path.join(out_dir, "viewer.html"), title or "theseus", views, (lo, hi), findings, legend,
                      technical=technical, technical_legend=raw_legend)
