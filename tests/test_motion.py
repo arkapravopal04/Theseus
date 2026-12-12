@@ -55,6 +55,8 @@ def test_translation(tmp_path, base):
     assert motion["rotation_deg"] == 0
     section = diff_one_file("plate.step", r["old"], r["new"], precise=r["precise"])
     assert "— moved\n- The whole part moved 5 mm in +X; its shape is unchanged." in section
+    # The plate (hole on its centre line) looks the same flipped over, so the detail says so.
+    assert "- The part is symmetric: flipping it over" in section
     technical = diff_one_file("plate.step", r["old"], r["new"], precise=r["precise"], technical=True)
     assert "— moved (+5.000 mm X; shape unchanged)" in technical
 
@@ -232,3 +234,27 @@ def test_more_than_one_body_warns_about_assembly_support(tmp_path):
     single = analyze(step(BRepPrimAPI_MakeBox(10, 10, 10).Shape(), tmp_path / "c.step"),
                      step(BRepPrimAPI_MakeBox(10, 10, 12).Shape(), tmp_path / "d.step"))
     assert single["warnings"] == []
+
+
+def lopsided():
+    """A plate whose hole is off its centre lines: no flip or turn lands it on itself."""
+    box = BRepPrimAPI_MakeBox(200, 50, 10).Shape()
+    hole = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(50, 15, -1), gp_Dir(0, 0, 1)), 4.0, 12).Shape()
+    return BRepAlgoAPI_Cut(box, hole).Shape()
+
+
+def test_flipped_symmetric_plate_says_it_may_have_been_flipped(tmp_path, base):
+    flipped = step(moved(plate(), degrees=180.0, axis=(1, 0, 0)), tmp_path / "flipped.step")
+    r = analyze(base, flipped)
+    assert r["precise"]["motion"].get("symmetric") is True
+    section = diff_one_file("plate.step", r["old"], r["new"], precise=r["precise"])
+    assert "may have been moved that way instead" in section
+
+
+def test_a_lopsided_part_states_its_move_plainly(tmp_path):
+    a = step(lopsided(), tmp_path / "a.step")
+    r = analyze(a, step(moved(lopsided(), (5, 0, 0)), tmp_path / "b.step"))
+    assert not r["precise"]["motion"].get("symmetric")
+    section = diff_one_file("plate.step", r["old"], r["new"], precise=r["precise"])
+    assert "The whole part moved 5 mm in +X; its shape is unchanged." in section
+    assert "symmetric" not in section

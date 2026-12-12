@@ -636,6 +636,12 @@ def _change_lines(primary: list[dict], side_effects: list[dict]) -> list[str]:
     return lines
 
 
+# A symmetric part: the files can't tell this move from a flip or another turn, so the detail says so
+# (the headline keeps the simplest move, which is always one of the right answers).
+_SYMMETRIC_LINE = ("- The part is symmetric: flipping it over or turning it another way gives exactly the same "
+                   "file, so it may have been moved that way instead.")
+
+
 def _motion_plain(motion: dict, floor: float = 0.0) -> str:
     """'part moved 10 mm in +X and 5 mm in +Y', 'part rotated 90° about Z',
     'part rotated 30° about Z around the point (50, 25)'."""
@@ -775,7 +781,7 @@ def _plain_section(path: str, old: dict | None, new: dict | None, thresholds: Th
         text = _motion_plain(motion, floor)
         return Section(path, old_path, "moved", " — moved",
                        [*top, f"- The whole {text}; its shape is unchanged.",
-                        *info, *file_warnings],
+                        *([_SYMMETRIC_LINE] if motion.get("symmetric") else []), *info, *file_warnings],
                        headline=lead(f"{text}; shape unchanged"))
 
     measured = [f for f in findings if f.get("kind") != "retrim"]
@@ -816,6 +822,88 @@ def _plain_section(path: str, old: dict | None, new: dict | None, thresholds: Th
                                  if thresholds.abs_mm else f"tiny change only: {what}".strip()), largest_mm=largest)
 
 
+_PART_KINDS = ("moved", "renamed", "replaced", "added", "removed")
+MAX_LISTED_PART_CHANGES = 25  # an assembly lists more than a part: each line is a whole part
+MAX_CHANGES_PER_PART = 3
+
+
+_PLACE = re.compile(r" \([^()]*(?:\([^()]*\)[^()]*)*\)$")  # a trailing "(20 × 20 × 5 mm at (1, 2, 3))"
+_PER_AXIS = re.compile(r" \([+-][\d.]+ [XYZ](?:, [+-][\d.]+ [XYZ])*\)")  # " (+121.83 X, +177.94 Y, -290.47 Z)"
+
+
+def _part_headline(f: dict, only: bool) -> str:
+    """One change to a part, short enough for a headline: 'Shell and 3 other parts moved 362 mm
+    and turned 180° about Y together', 'Base Plate added' — the details stay in the list below.
+    only: it's the file's one change, so it's told whole."""
+    text = plain_text(f)
+    if only and not (f.get("part") or "").endswith(" parts"):  # a group's names belong in the list
+        return text
+    if f.get("kind") in ("added", "removed", "replaced", "moved"):
+        text = _PLACE.sub("", text)  # where it is, or which parts moved together
+    return _PER_AXIS.sub("", text).split("; ")[0]
+
+
+def _assembly_section(path: str, old: dict, new: dict, thresholds: Thresholds, old_path: str | None,
+                      precise: dict, warnings: list[dict], technical: bool) -> Section:
+    """Two assemblies compared part by part (theseus.diff.assembly): the part summary leads
+    ("53 parts: 1 edited, 1 moved; 51 unchanged"), then what happened to each changed part."""
+    text = (lambda f: f["what"]) if technical else plain_text  # noqa: E731
+    summary = precise["assembly"]["summary"]
+    floor = precise["floor_mm"]
+    findings = report_order(precise["findings"])
+    primary = _primary(findings)
+    side_effects = [f for f in findings if f not in primary]
+    part_level = [f for f in primary if f.get("kind") in _PART_KINDS]
+    edits = [f for f in primary if f.get("kind") not in _PART_KINDS]
+    real_edits = [f for f in edits if _grade(f["magnitude_mm"], 0.0, floor, thresholds) == "changed"]
+    # What a reviewer needs first: parts that appeared, went or moved, then the real edits, then tiny ones.
+    ordered = part_level + real_edits + [f for f in edits if f not in real_edits]
+
+    # A part with many face changes gets its biggest few listed and the rest counted, so one
+    # reworked part can't crowd every other part out of the list.
+    listed, hidden, per_part = [], {}, {}
+    for f in ordered:
+        part = f.get("part")
+        if part and f.get("kind") not in _PART_KINDS:
+            per_part[part] = per_part.get(part, 0) + 1
+            if per_part[part] > MAX_CHANGES_PER_PART:
+                hidden[part] = hidden.get(part, 0) + 1
+                continue
+        listed.append(text(f))
+    listed += [f"{part}: …and {k} more change{'s' if k > 1 else ''} to this part" for part, k in hidden.items()]
+
+    lines = [f"- ⚠ {w['message']}" for w in warnings] + [f"- **{summary}**"]
+    if ordered:
+        lines.append(f"- {len(ordered)} change{'s' if len(ordered) != 1 else ''}:")
+        for i, line in enumerate(listed[:MAX_LISTED_PART_CHANGES]):
+            lines.append(f"  {i + 1}. {line}")
+        if len(listed) > MAX_LISTED_PART_CHANGES:
+            rest = len(listed) - MAX_LISTED_PART_CHANGES
+            lines.append(f"  - …and {rest} more line{'s' if rest > 1 else ''}")
+    if side_effects:
+        lines.append(f"  - Side effects (not counted as changes): {len(side_effects)} surfaces, corners and edges "
+                     "that moved along with the changes above")
+    lines += _info_lines(old, new) if technical else _plain_info(old, new)
+    lines += _warning_lines(new)
+    lines += _limit_note(precise, thresholds)
+
+    if part_level or real_edits or precise["assembly"].get("renamed"):
+        status = "changed"
+        if technical:
+            first = "; ".join(f["what"] for f in ordered[:2])
+        else:  # the counts say how much changed; one short example says what kind of change
+            first = _part_headline(ordered[0], len(ordered) == 1) if ordered else ""
+            if len(first) > 90:
+                first = first[:89].rstrip() + "…"
+        headline = f"{summary} — {first}" if first else summary
+    else:
+        status = "micro"
+        headline = f"{summary} (tiny changes only)"
+    largest = max([precise["max_deviation_mm"]] + [f["magnitude_mm"] for f in primary])
+    return Section(path, old_path, status, " (changed)" if status == "changed" else " — tiny change", lines,
+                   headline=headline, largest_mm=largest)
+
+
 def file_section(
     path: str,
     old: dict | None,
@@ -838,6 +926,9 @@ def file_section(
     if old is None and new is None:
         return None
     warnings = _warning_dicts(warnings if warnings is not None else (precise or {}).get("warnings"))
+    if old is not None and new is not None and precise and precise.get("assembly") and not precise["identical"] \
+            and not any(w.get("code") in ("units_mismatch", "glb_scale") for w in warnings):
+        return _assembly_section(path, old, new, thresholds, old_path, precise, warnings, technical)
     if not technical:
         return _plain_section(path, old, new, thresholds, old_path, precise, warnings)
     section = _technical_section(path, old, new, thresholds, old_path, precise)

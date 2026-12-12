@@ -77,11 +77,13 @@ def summary_lines(results: Results, renamed_from: dict[str, str], thresholds: Th
 def compare_files(old: str | None, new: str | None, out_dir: str, *, units: str | None = None,
                   thresholds: Thresholds = DEFAULT_THRESHOLDS, timeout: float = DEFAULT_TIMEOUT_S,
                   names: tuple[str | None, str | None] | None = None, images: bool = True,
-                  technical: bool = False, views: bool = False, on_text=None) -> tuple[str, Results, list[str]]:
+                  technical: bool = False, views: bool = False, on_text=None,
+                  on_stage=None) -> tuple[str, Results, list[str]]:
     """Compare two files into out_dir. `names` are what to call them in the report (the app's
     uploads live in a temp folder under names nobody chose). Returns (report path, results, errors).
     on_text(lines): called with the summary lines as soon as the comparison is done, before images
-    are drawn. views: also draw the slow standard-views sheet."""
+    are drawn. views: also draw the slow standard-views sheet. on_stage(stage): called as the work
+    moves on to "loading", "comparing" and "drawing"."""
     old_name, new_name = names or (old and os.path.basename(old), new and os.path.basename(new))
     name = new_name or old_name
     os.makedirs(out_dir, exist_ok=True)
@@ -94,7 +96,8 @@ def compare_files(old: str | None, new: str | None, out_dir: str, *, units: str 
             on_text(summary_lines({name: (result["old"], result["new"], result["precise"], result.get("warnings"))},
                                   {}, thresholds, technical))
 
-    result = analyze_isolated(old, new, timeout, units, image_dir, name, views=views, on_text=early if on_text else None)
+    result = analyze_isolated(old, new, timeout, units, image_dir, name, views=views,
+                              on_text=early if on_text else None, on_stage=on_stage)
 
     errors: list[str] = []
     for label, err, path, shown in (("old", result["old_error"], old, old_name),

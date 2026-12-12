@@ -63,7 +63,7 @@ theseus works the way you already work. Install it once, then run:
 theseus setup
 ```
 
-It finds what you have (a git repo, GitHub, Claude, Cursor, VS Code, Windsurf), asks once for each,
+It finds what you have (a git repo, GitHub, and AI tools like Claude, Cursor, VS Code and Codex), asks once for each,
 and sets it up; `theseus doctor` checks it all later. Or pick one by hand:
 
 | You have… | Run | You get |
@@ -75,7 +75,29 @@ and sets it up; `theseus doctor` checks it all later. Or pick one by hand:
 
 ### Install (once)
 
-theseus runs on Windows, macOS and Linux with Python 3.11 or newer. If you don't have Python,
+**Windows, no terminal:** download
+**[Theseus-Setup.exe](https://github.com/arkapravopal04/Theseus/releases/latest/download/Theseus-Setup.exe)**
+and double-click it. It's a normal installer: no admin rights, no Python to set up first. It
+downloads theseus and everything it needs (about 1.4 GB, a few minutes), puts **Theseus** in the
+Start menu, and can connect your AI apps (Claude, Cursor, VS Code, …) if you leave that box ticked.
+Opening Theseus shows a page in your browser where you drop the old and the new file.
+
+Windows may say *"Windows protected your PC"* the first time, because the installer isn't
+code-signed yet: click **More info**, then **Run anyway**. To remove it, use *Settings → Apps*
+like any other program; your AI apps' settings are put back the way they were.
+
+**One command** (Windows PowerShell, or a macOS/Linux terminal). These install
+[uv](https://docs.astral.sh/uv/) if you don't have it, then theseus with its own Python:
+
+```powershell
+irm https://github.com/arkapravopal04/Theseus/releases/latest/download/install.ps1 | iex
+```
+
+```bash
+curl -LsSf https://github.com/arkapravopal04/Theseus/releases/latest/download/install.sh | sh
+```
+
+**With pipx.** theseus runs on Windows, macOS and Linux with Python 3.11 or newer. If you don't have Python,
 get it from [python.org](https://www.python.org/downloads/) (on Windows, tick "Add python.exe
 to PATH"), then (on macOS and Linux, type `python3` instead of `python`):
 
@@ -102,6 +124,8 @@ Run `theseus --version` to see what you have, then the line that matches how you
 
 | You installed with | Update with |
 |---|---|
+| `Theseus-Setup.exe` | download and run the newest `Theseus-Setup.exe`: it updates in place |
+| the one-command install, or `uv tool` | `uv tool upgrade theseus-cad` |
 | `pipx`, from GitHub | `pipx install --force git+https://github.com/arkapravopal04/theseus.git` |
 | `pip`, from GitHub | `python -m pip install --upgrade git+https://github.com/arkapravopal04/theseus.git` |
 | `pipx` or `pip`, from PyPI | `pipx upgrade theseus-cad` or `python -m pip install --upgrade theseus-cad` |
@@ -253,10 +277,17 @@ the agent hands it file paths, and no geometry leaves your computer.
 theseus setup ai
 ```
 
-This finds Claude Desktop, Claude Code, Cursor, VS Code and Windsurf, adds theseus to each one's
+This finds Claude Desktop, Claude Code, Cursor, VS Code (and Insiders), Windsurf, Cline, Roo Code,
+Gemini CLI, Codex, Kiro, LM Studio, Amazon Q, Copilot CLI and Antigravity, adds theseus to each one's
 config (other servers stay as they are, and a `.bak-theseus` backup is kept), and runs a self-test.
-Restart the tool afterwards. In VS Code you can also click
-[Add theseus to VS Code](https://vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522theseus%2522%252C%2522type%2522%253A%2522stdio%2522%252C%2522command%2522%253A%2522theseus%2522%252C%2522args%2522%253A%255B%2522mcp%2522%255D%257D).
+Restart the tool afterwards. `theseus setup ai --remove` takes it back out (and puts back an entry
+from another theseus install that it replaced). Zed and Continue keep MCP servers in files with
+comments or YAML, which theseus doesn't edit: add the entry below by hand.
+
+Or click once (theseus installed as above; the app shows the entry and asks before adding it):
+
+[![Add theseus to Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=theseus&config=eyJjb21tYW5kIjoidGhlc2V1cyIsImFyZ3MiOlsibWNwIl19)
+[![Add theseus to VS Code](https://img.shields.io/badge/VS_Code-Add_theseus-0098FF?logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522theseus%2522%252C%2522type%2522%253A%2522stdio%2522%252C%2522command%2522%253A%2522theseus%2522%252C%2522args%2522%253A%255B%2522mcp%2522%255D%257D)
 
 **2. Or by hand**, then restart the agent so it picks the server up (`theseus mcp --check` prints
 these lines with the full path filled in):
@@ -316,7 +347,7 @@ result with what it meant to change. In testing, that's how an agent caught its 
 | `theseus diff [BASE] [HEAD]` | every CAD file changed in this git repo; defaults: where this branch forked from main/master → the files on disk now |
 | `theseus setup` | find git, GitHub and AI tools and set each one up after asking (`--yes` to skip the questions) |
 | `theseus setup git` | make `git diff` show CAD files as text (re-run safely any time) |
-| `theseus setup ai` | add theseus to Claude, Cursor, VS Code and Windsurf |
+| `theseus setup ai` | add theseus to your AI tools (Claude, Cursor, VS Code, Codex, Gemini, …); `--remove` undoes it |
 | `theseus doctor` | check git, GitHub and AI tool setup, with the fix for each problem (= `theseus setup --check`) |
 | `theseus setup github` | write the pull-request workflow (`--force` replaces an existing one) |
 | `theseus mcp` | run an MCP server over stdio for AI agents (`--timeout S`, `--no-prewarm`) |
@@ -448,10 +479,27 @@ unit the other file shows is wrong); for a STEP or IGES file, re-export it in th
 - **Inline images on private repositories** are linked from the `theseus-assets` branch; whether
   GitHub displays them in comments for private repos hasn't been verified yet. If they don't
   show, use `images: artifact`.
-- **The 3D viewer loads three.js from jsDelivr**, so opening it needs an internet connection the
-  first time.
+
+## Privacy
+
+theseus collects nothing: no accounts, no analytics, no usage tracking, and your CAD files are
+never uploaded. Comparisons run on your own computer, and `theseus app` deletes dropped files
+when it's done. Reports and 3D views are self-contained files that work offline. The only times
+anything goes over the internet:
+
+- **Installing and updating** downloads theseus, Python and its libraries (from PyPI and GitHub),
+  like any other install.
+- **AI tools**: when Claude, Cursor or another AI tool uses theseus, theseus itself still runs on
+  your computer, but what it answers becomes part of your conversation with that tool, so the
+  tool's own privacy terms cover it.
+- **GitHub pull-request reports** (`theseus setup github`, only if you add it) run in GitHub
+  Actions on your own repository, and put the report images on a `theseus-assets` branch there.
 
 ## License
 
 MIT for this project's code. The geometry kernel underneath (OpenCascade Technology, via the
-[OCP](https://github.com/CadQuery/OCP) bindings) is **LGPL-2.1**.
+[OCP](https://github.com/CadQuery/OCP) bindings) is **LGPL-2.1**. The Windows installer includes
+[uv](https://github.com/astral-sh/uv) (MIT); its notice is installed next to theseus as
+`THIRD-PARTY-NOTICES.txt`. The 3D view has [three.js](https://threejs.org) (MIT) built in; its
+license is in `theseus/vendor/three/LICENSE` and its notice stays at the top of the script inside
+each page.

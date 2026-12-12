@@ -8,9 +8,11 @@ servers stay, a file with invalid JSON is left alone, and a backup is kept befor
 
 from __future__ import annotations
 
+import base64
 import glob
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -52,6 +54,7 @@ class AiClient:
     extra: dict = field(default_factory=dict)
     command: list[str] | None = None  # e.g. the `claude` CLI, when there is no file to write
     restart: str = ""
+    fmt: str = "json"         # "toml": Codex's config.toml ([mcp_servers.theseus])
 
     def entry(self, argv: list[str]) -> dict:
         return {**self.extra, "command": argv[0], "args": [*argv[1:], "mcp"]}
@@ -83,12 +86,25 @@ def _claude_desktop_config(env, home: str) -> str | None:
     return os.path.join(folders[0], "claude_desktop_config.json") if folders else None
 
 
-def _vscode_user_dir(env, home: str) -> str:
+def _app_user_dir(env, home: str, app: str) -> str:
+    """The settings folder of VS Code or a VS Code-based editor ("Code", "Code - Insiders", "Cursor",
+    "Windsurf"): <config>/<app>/User."""
     if sys.platform == "win32":
-        return os.path.join(env.get("APPDATA", ""), "Code", "User")
+        return os.path.join(env.get("APPDATA", ""), app, "User")
     if sys.platform == "darwin":
-        return os.path.join(home, "Library", "Application Support", "Code", "User")
-    return os.path.join(env.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"), "Code", "User")
+        return os.path.join(home, "Library", "Application Support", app, "User")
+    return os.path.join(env.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"), app, "User")
+
+
+def _vscode_user_dir(env, home: str) -> str:
+    return _app_user_dir(env, home, "Code")
+
+
+# VS Code extensions that keep their own MCP list: (name, extension id, settings file in its folder).
+_EXTENSIONS = (("Cline", "saoudrizwan.claude-dev", "cline_mcp_settings.json"),
+               ("Roo Code", "rooveterinaryinc.roo-cline", "mcp_settings.json"))
+_EDITORS = (("VS Code", "Code"), ("VS Code Insiders", "Code - Insiders"), ("Cursor", "Cursor"),
+            ("Windsurf", "Windsurf"))
 
 
 def find_ai_clients(env=None, which: Callable[[str], str | None] = shutil.which) -> list[AiClient]:
@@ -96,22 +112,179 @@ def find_ai_clients(env=None, which: Callable[[str], str | None] = shutil.which)
     env = os.environ if env is None else env
     home = _home(env)
     found = []
+
+    def dot(*parts: str) -> str:
+        return os.path.join(home, *parts)
+
     desktop = _claude_desktop_config(env, home)
     if desktop:
         found.append(AiClient("Claude Desktop", desktop, restart="quit Claude fully (tray icon) and reopen it"))
     claude = which("claude")
     if claude:
         found.append(AiClient("Claude Code", None, command=[claude]))
-    if os.path.isdir(os.path.join(home, ".cursor")):
-        found.append(AiClient("Cursor", os.path.join(home, ".cursor", "mcp.json"), restart="restart Cursor"))
-    vscode = _vscode_user_dir(env, home)
-    if os.path.isdir(vscode):
-        found.append(AiClient("VS Code", os.path.join(vscode, "mcp.json"), key="servers",
-                              extra={"type": "stdio"}, restart="reload VS Code"))
-    windsurf = os.path.join(home, ".codeium", "windsurf")
-    if os.path.isdir(windsurf):
-        found.append(AiClient("Windsurf", os.path.join(windsurf, "mcp_config.json"), restart="restart Windsurf"))
+    if os.path.isdir(dot(".cursor")):
+        found.append(AiClient("Cursor", dot(".cursor", "mcp.json"), restart="restart Cursor"))
+    for name, app in (("VS Code", "Code"), ("VS Code Insiders", "Code - Insiders")):
+        user = _app_user_dir(env, home, app)
+        if os.path.isdir(user):
+            found.append(AiClient(name, os.path.join(user, "mcp.json"), key="servers",
+                                  extra={"type": "stdio"}, restart=f"reload {name}"))
+    if os.path.isdir(dot(".codeium", "windsurf")):
+        found.append(AiClient("Windsurf", dot(".codeium", "windsurf", "mcp_config.json"), restart="restart Windsurf"))
+    for ext_name, ext_id, file in _EXTENSIONS:  # in whichever VS Code-based editors have them
+        for editor, app in _EDITORS:
+            folder = os.path.join(_app_user_dir(env, home, app), "globalStorage", ext_id)
+            if os.path.isdir(folder):
+                label = ext_name if editor == "VS Code" else f"{ext_name} ({editor})"
+                found.append(AiClient(label, os.path.join(folder, "settings", file),
+                                      restart=f"reload {editor}"))
+    if os.path.isdir(dot(".gemini")) and (os.path.isfile(dot(".gemini", "settings.json")) or which("gemini")):
+        found.append(AiClient("Gemini CLI", dot(".gemini", "settings.json"), restart="restart gemini"))
+    for folder in (dot(".gemini", "antigravity"), dot(".gemini", "config")):
+        if os.path.isfile(os.path.join(folder, "mcp_config.json")):
+            found.append(AiClient("Antigravity", os.path.join(folder, "mcp_config.json"),
+                                  restart="restart Antigravity"))
+            break
+    if os.path.isdir(dot(".codex")):
+        found.append(AiClient("Codex", dot(".codex", "config.toml"), key="mcp_servers", fmt="toml",
+                              restart="restart codex"))
+    if os.path.isdir(dot(".kiro")):
+        found.append(AiClient("Kiro", dot(".kiro", "settings", "mcp.json"), restart="restart Kiro"))
+    if os.path.isdir(dot(".lmstudio")):
+        found.append(AiClient("LM Studio", dot(".lmstudio", "mcp.json"), restart="restart LM Studio"))
+    if os.path.isdir(dot(".aws", "amazonq")):
+        found.append(AiClient("Amazon Q", dot(".aws", "amazonq", "mcp.json"), restart="restart Amazon Q"))
+    if os.path.isdir(dot(".copilot")):
+        found.append(AiClient("Copilot CLI", dot(".copilot", "mcp-config.json"), extra={"type": "stdio"},
+                              restart="restart copilot"))
     return found
+
+
+def _replaced_file() -> str:
+    """Where setup ai remembers the entries it replaced (another install's theseus), so that
+    `setup ai --remove` can put them back."""
+    from theseus.launch import data_dir
+
+    return os.path.join(data_dir(), "replaced-ai-entries.json")
+
+
+def _load_replaced() -> dict:
+    try:
+        with open(_replaced_file(), encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_replaced(data: dict) -> None:
+    path = _replaced_file()
+    try:
+        if not data:
+            if os.path.exists(path):
+                os.remove(path)
+            return
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+    except OSError:
+        pass  # only a convenience for --remove; never a reason to fail setup
+
+
+class _Unreadable(Exception):
+    """A config file theseus won't edit (not plain JSON/TOML, or an odd shape): left alone."""
+
+
+_TOML_HEADER = re.compile(r'^\s*\[\s*mcp_servers\s*\.\s*(?:"theseus"|theseus)\s*(?:\.[^\]]*)?\]\s*(?:#.*)?$')
+
+
+def _read_config(client: AiClient) -> tuple[object, dict]:
+    """(document, servers): servers is the dict of MCP servers inside it (empty if none yet).
+    JSON: the document is the parsed object and servers is a live part of it. TOML (Codex): the
+    document is the text, and servers is read-only (written back by _write_config)."""
+    path = client.path
+    text = ""
+    if os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        except OSError as e:
+            raise _Unreadable(f"couldn't read {path}: {e.strerror or e}")
+    if client.fmt == "toml":
+        import tomllib
+
+        try:
+            servers = tomllib.loads(text).get(client.key) or {}
+        except tomllib.TOMLDecodeError:
+            raise _Unreadable(f"left {path} alone: it isn't valid TOML")
+        if not isinstance(servers, dict):
+            raise _Unreadable(f"left {path} alone: its \"{client.key}\" isn't a table")
+        if SERVER_NAME in servers and not any(_TOML_HEADER.match(line) for line in text.splitlines()):
+            raise _Unreadable(f"left {path} alone: theseus is set up there in a form theseus doesn't edit")
+        return text, servers
+    try:
+        data = json.loads(text) if text.strip() else {}
+    except ValueError as e:
+        raise _Unreadable(f"left {path} alone: it isn't plain JSON ({e.__class__.__name__}). "
+                          "Add theseus by hand: `theseus mcp --check` prints the lines")
+    if not isinstance(data, dict):
+        raise _Unreadable(f"left {path} alone: it isn't a JSON object")
+    servers = data.get(client.key)
+    if servers is None:
+        servers = data[client.key] = {}
+    if not isinstance(servers, dict):
+        raise _Unreadable(f"left {path} alone: its \"{client.key}\" isn't a JSON object")
+    return data, servers
+
+
+def _toml_with(text: str, entry: dict | None) -> str:
+    """text with its [mcp_servers.theseus] section (and any sub-tables) replaced by entry, or
+    removed when entry is None. Everything else stays byte for byte."""
+    lines = text.splitlines(keepends=True)
+    out, at, ours = [], None, False
+    for line in lines:
+        if line.lstrip().startswith("["):
+            ours = bool(_TOML_HEADER.match(line))
+            if ours and at is None:
+                at = len(out)
+        if not ours:
+            out.append(line)
+    if entry is None and at is not None and at == len(out):
+        while out and not out[-1].strip():  # the blank line setup put before the section at the end
+            out.pop()
+    if entry is not None:
+        block = [f"[mcp_servers.{SERVER_NAME}]\n"]
+        block += [f"{k} = {json.dumps(v)}\n" for k, v in entry.items()]  # JSON strings/lists are valid TOML
+        if at is None:
+            if out and not out[-1].endswith("\n"):
+                out[-1] += "\n"
+            if out and out[-1].strip():
+                block.insert(0, "\n")
+            out += block
+        else:
+            out[at:at] = block + ["\n"]
+    return "".join(out)
+
+
+def _write_config(client: AiClient, doc: object, servers: dict) -> None:
+    """Write servers back (raises OSError). A backup of the original is kept before the first write."""
+    path = client.path
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    backup = path + ".bak-theseus"
+    if os.path.isfile(path) and not os.path.exists(backup):
+        shutil.copy2(path, backup)
+    if client.fmt == "toml":
+        content = _toml_with(str(doc), servers.get(SERVER_NAME))
+    else:
+        content = json.dumps(doc, indent=2) + "\n"
+    tmp = path + ".theseus-tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        f.write(content)
+    os.replace(tmp, path)
+
+
+def _same_command(entry, argv: list[str]) -> bool:
+    return isinstance(entry, dict) and os.path.normcase(str(entry.get("command", ""))) == os.path.normcase(argv[0])
 
 
 def wire_ai_client(client: AiClient, argv: list[str]) -> tuple[str, str]:
@@ -126,40 +299,84 @@ def wire_ai_client(client: AiClient, argv: list[str]) -> tuple[str, str]:
         return "bad", f"`claude mcp add` failed: {(r.stderr or r.stdout).strip()[:200]}"
 
     path = client.path
-    data: dict = {}
-    if os.path.isfile(path):
-        try:
-            with open(path, encoding="utf-8") as f:
-                text = f.read()
-            data = json.loads(text) if text.strip() else {}
-        except (OSError, ValueError) as e:
-            return "bad", f"left {path} alone: it isn't plain JSON ({e.__class__.__name__}). Add theseus by hand: `theseus mcp --check` prints the lines"
-        if not isinstance(data, dict):
-            return "bad", f"left {path} alone: it isn't a JSON object"
-    servers = data.get(client.key)
-    if servers is None:
-        servers = data[client.key] = {}
-    if not isinstance(servers, dict):
-        return "bad", f"left {path} alone: its \"{client.key}\" isn't a JSON object"
+    try:
+        doc, servers = _read_config(client)
+    except _Unreadable as e:
+        return "bad", str(e)
     want = client.entry(argv)
     if servers.get(SERVER_NAME) == want:
         return "skip", "already set up"
-    replacing = SERVER_NAME in servers
+    previous = servers.get(SERVER_NAME)
+    servers = dict(servers) if client.fmt == "toml" else servers
     servers[SERVER_NAME] = want
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        backup = path + ".bak-theseus"
-        if os.path.isfile(path) and not os.path.exists(backup):
-            shutil.copy2(path, backup)
-        tmp = path + ".theseus-tmp"
-        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-            json.dump(data, f, indent=2)
-            f.write("\n")
-        os.replace(tmp, path)
+        _write_config(client, doc, servers)
     except OSError as e:
         return "bad", f"couldn't write {path}: {e.strerror or e}"
-    verb = "updated theseus in" if replacing else "added theseus to"
+    if isinstance(previous, dict) and not _same_command(previous, argv):
+        # another install's entry: remembered, so --remove can put it back
+        replaced = _load_replaced()
+        replaced.setdefault(os.path.normcase(path), previous)
+        _save_replaced(replaced)
+    verb = "updated theseus in" if previous is not None else "added theseus to"
     return "ok", f"{verb} {path}" + (f"; {client.restart}" if client.restart else "")
+
+
+def unwire_ai_client(client: AiClient, argv: list[str]) -> tuple[str, str]:
+    """Take theseus back out of one AI tool, but only the entry that runs this install: an entry
+    pointing at another theseus (say a pipx install) is someone else's and stays. If this install
+    replaced another one's entry, that entry is put back (when that install still exists).
+    Returns (kind, text): ok (removed), skip (nothing of ours there) or bad."""
+    if client.command:
+        r = subprocess.run([*client.command, "mcp", "get", SERVER_NAME], capture_output=True, text=True)
+        if r.returncode != 0 or os.path.normcase(argv[0]) not in os.path.normcase(r.stdout):
+            return "skip", "nothing to remove"
+        r = subprocess.run([*client.command, "mcp", "remove", "--scope", "user", SERVER_NAME],
+                           capture_output=True, text=True)
+        return ("ok", "removed (claude mcp remove)") if r.returncode == 0 else \
+            ("bad", f"`claude mcp remove` failed: {(r.stderr or r.stdout).strip()[:200]}")
+    path = client.path
+    if not os.path.isfile(path):
+        return "skip", "nothing to remove"
+    try:
+        doc, servers = _read_config(client)
+    except _Unreadable:
+        return "skip", "nothing to remove"
+    entry = servers.get(SERVER_NAME)
+    if entry is None:
+        return "skip", "nothing to remove"
+    if not _same_command(entry, argv):
+        return "skip", "has theseus from another install; left as is"
+    servers = dict(servers) if client.fmt == "toml" else servers
+    replaced = _load_replaced()
+    before = replaced.pop(os.path.normcase(path), None)
+    command = str(before.get("command", "")) if isinstance(before, dict) else ""
+    if command and (not os.path.isabs(command) or os.path.exists(command)):
+        servers[SERVER_NAME] = before  # the install that was there before this one, still installed
+    else:
+        del servers[SERVER_NAME]
+        before = None
+    try:
+        _write_config(client, doc, servers)
+    except OSError as e:
+        return "bad", f"couldn't write {path}: {e.strerror or e}"
+    _save_replaced(replaced)
+    what = f"switched theseus back to {command} in" if before else "removed theseus from"
+    return "ok", f"{what} {path}" + (f"; {client.restart}" if client.restart else "")
+
+
+def run_remove(*, out: Callable[[str], None] = print, env=None) -> int:
+    """`theseus setup ai --remove`: undo `setup ai` for this install (the uninstaller runs it)."""
+    from theseus.integrate import theseus_argv
+
+    p = Printer(out)
+    argv = theseus_argv()
+    failed = False
+    for c in find_ai_clients(env):
+        kind, text = unwire_ai_client(c, argv)
+        p.line(kind, c.name, text)
+        failed |= kind == "bad"
+    return 1 if failed else 0
 
 
 def ai_client_status(client: AiClient, argv: list[str]) -> tuple[str, str]:
@@ -168,11 +385,10 @@ def ai_client_status(client: AiClient, argv: list[str]) -> tuple[str, str]:
         r = subprocess.run([*client.command, "mcp", "get", SERVER_NAME], capture_output=True, text=True)
         return ("ok", "has theseus") if r.returncode == 0 else ("skip", "not set up (`theseus setup ai` adds it)")
     try:
-        with open(client.path, encoding="utf-8") as f:
-            entry = (json.load(f).get(client.key) or {}).get(SERVER_NAME)
-    except (OSError, ValueError, AttributeError):
+        entry = _read_config(client)[1].get(SERVER_NAME)
+    except _Unreadable:
         entry = None
-    if not entry:
+    if not isinstance(entry, dict) or not entry:
         return "skip", "not set up (`theseus setup ai` adds it)"
     command = entry.get("command", "")
     if command and os.path.isabs(command) and not os.path.exists(command):
@@ -188,6 +404,15 @@ def vscode_install_link(argv: list[str] | None = None) -> str:
     config = {"name": SERVER_NAME, "type": "stdio", "command": argv[0], "args": [*argv[1:], "mcp"]}
     inner = "vscode:mcp/install?" + urllib.parse.quote(json.dumps(config, separators=(",", ":")))
     return "https://vscode.dev/redirect?url=" + urllib.parse.quote(inner, safe="")
+
+
+def cursor_install_link(argv: list[str] | None = None) -> str:
+    """Cursor's documented one-click install link, through its web page (GitHub drops cursor://
+    links from READMEs); Cursor then shows the entry and asks before adding it."""
+    argv = argv or [SERVER_NAME]
+    config = {"command": argv[0], "args": [*argv[1:], "mcp"]}
+    encoded = base64.b64encode(json.dumps(config, separators=(",", ":")).encode()).decode()
+    return f"https://cursor.com/en/install-mcp?name={SERVER_NAME}&config={urllib.parse.quote(encoded, safe='')}"
 
 
 # --- the guided flow --------------------------------------------------------------------------
@@ -271,7 +496,7 @@ def run_setup(*, only: str | None = None, yes: bool = False, interactive: bool |
                 return [(kind, text, c.name) for c in todo for kind, text in [wire_ai_client(c, argv)]]
             plan.append(("AI tools", f"let {', '.join(c.name for c in todo)} read and compare CAD files", True, do_ai))
     else:
-        found.append(("AI tools", "none found (Claude, Cursor, VS Code, Windsurf). `theseus mcp --check` "
+        found.append(("AI tools", "none found (Claude, Cursor, VS Code, Codex, Gemini CLI, ...). `theseus mcp --check` "
                                   "prints the lines to add by hand"))
 
     out(f"theseus {theseus.__version__}: setting up")

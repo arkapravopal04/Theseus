@@ -163,6 +163,35 @@ def _brep_cuts_isolated(a, b, fuzzy: float) -> tuple[object, object]:
     return _Cuts(a, b, fuzzy).result()
 
 
+def _compound(shapes: list):
+    from OCP.BRep import BRep_Builder
+    from OCP.TopoDS import TopoDS_Compound
+
+    compound = TopoDS_Compound()
+    builder = BRep_Builder()
+    builder.MakeCompound(compound)
+    for shape in shapes:
+        builder.Add(compound, shape)
+    return compound
+
+
+def _assembly_material(old: Model, new: Model) -> dict | None:
+    """Which parts of two assemblies are material that came or went (see theseus.diff.assembly):
+    only the reshaped ones need cutting, instead of the whole assembly against the whole other."""
+    material = new.cache.get("assembly_material")
+    return material if material is not None and material["old"] is old else None
+
+
+def _cut_inputs(old: Model, new: Model) -> tuple[object, object] | None:
+    """The two shapes to cut, or None when nothing needs cutting (an assembly with no reshaped part)."""
+    material = _assembly_material(old, new)
+    if material is None:
+        return part_of(old.shape), part_of(new.shape)
+    if not material["old_cut"]:
+        return None
+    return _compound(material["old_cut"]), _compound(material["new_cut"])
+
+
 # Booleans started early by start_booleans(), waiting to be picked up by diff_visual().
 _pending: list[tuple[Model, Model, _Cuts]] = []
 
@@ -185,8 +214,11 @@ def start_booleans(old: Model | None, new: Model | None, precise: dict | None) -
     size = float(np.linalg.norm(hi - lo))
     if not _wants_booleans(old, new, precise, size) or any(o is old and n is new for o, n, _ in _pending):
         return
+    inputs = _cut_inputs(old, new)
+    if inputs is None:
+        return
     try:
-        _pending.append((old, new, _Cuts(part_of(old.shape), part_of(new.shape), _fuzzy(size))))
+        _pending.append((old, new, _Cuts(*inputs, _fuzzy(size))))
     except Exception:  # noqa: BLE001 — diff_visual will try again, and fall back if it must
         pass
 
@@ -232,18 +264,69 @@ def _solid_pieces(shape, min_thickness: float) -> tuple[object, float]:
     return compound, total
 
 
+def _parts_layer(model: Model, parts: list, deflection: float, colour) -> Layer | None:
+    """Whole parts of an assembly (ones that came, went or moved) as one layer, drawn from the
+    model's own part-by-part mesh: each definition once, at just these parts' placements."""
+    whole = model_layer(model, deflection)
+    if whole.pieces is None:
+        return None
+    where, slots = {}, {}  # each part's (definition, copy) in the mesh's order (see theseus.mesh.assembly_bodies)
+    for part in model.parts:
+        k = slots.setdefault(part.definition, [len(slots), 0])
+        where[id(part)] = (k[0], k[1])
+        k[1] += 1
+    chosen: dict[int, list[int]] = {}
+    for part in parts:
+        k, j = where[id(part)]
+        chosen.setdefault(k, []).append(j)
+    from theseus.mesh import placed
+
+    pieces = [(whole.pieces[k][0], whole.pieces[k][1], whole.pieces[k][2][sorted(js)]) for k, js in sorted(chosen.items())]
+    triangles = [placed(local, rows) for local, _, rows in pieces]
+    lines = [placed(edges, rows) for _, edges, rows in pieces]
+    vertices = np.concatenate(triangles) if triangles else np.zeros((0, 3))
+    if not len(vertices):
+        return None
+    return Layer(vertices, np.arange(len(vertices), dtype=int).reshape(-1, 3), colour, 1.0,
+                 np.concatenate(lines) if lines else np.zeros((0, 2, 3)), pieces=pieces)
+
+
 def _brep_booleans(old: Model, new: Model, scale: float, cuts: _Cuts | None = None) -> tuple[list[Layer], float, float]:
+    from OCP.BRepTools import BRepTools
+
     fuzzy = _fuzzy(scale)
-    removed_shape, added_shape = (cuts.result() if cuts is not None
-                                  else _brep_cuts_isolated(part_of(old.shape), part_of(new.shape), fuzzy))
-    added, added_vol = _solid_pieces(added_shape, 4 * fuzzy)
+    deflection = default_deflection(*union_bounds(old, new))
+    inputs = _cut_inputs(old, new)
+    if cuts is not None:
+        removed_shape, added_shape = cuts.result()
+    elif inputs is not None:
+        removed_shape, added_shape = _brep_cuts_isolated(*inputs, fuzzy)
+    else:
+        removed_shape, added_shape = _compound([]), _compound([])
     removed, removed_vol = _solid_pieces(removed_shape, 4 * fuzzy)
+    added, added_vol = _solid_pieces(added_shape, 4 * fuzzy)
     layers = []
     for shape, colour in ((removed, REMOVED), (added, ADDED)):
-        piece = Model(path="", format="brep", kind="brep", shape=shape)
-        layer = model_layer(piece, default_deflection(*union_bounds(old, new)), colour=colour)
+        # Drawn at the pictures' own detail: the parts compared one by one were meshed far finer to
+        # measure them, and OpenCascade would keep that mesh (a million triangles on a big assembly).
+        BRepTools.Clean_s(shape)
+        layer = model_layer(Model(path="", format="brep", kind="brep", shape=shape), deflection, colour=colour)
         if len(layer.faces):
             layers.append(layer)
+    material = _assembly_material(old, new)
+    if material is not None:  # whole parts that moved, came or went: drawn from the parts' own meshes
+        for model, parts, colour in ((old, material["removed"], REMOVED), (new, material["added"], ADDED)):
+            if not parts:
+                continue
+            _, volume = _solid_pieces(_compound([p.shape for p in parts]), 4 * fuzzy)
+            if colour is REMOVED:
+                removed_vol += volume
+            else:
+                added_vol += volume
+            layer = _parts_layer(model, parts, deflection, colour)
+            if layer is not None:
+                layers.append(layer)
+    layers.sort(key=lambda layer: layer.colour is ADDED)  # removed first, then added, as before
     return layers, added_vol, removed_vol
 
 

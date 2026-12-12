@@ -16,6 +16,7 @@ that).
 from __future__ import annotations
 
 import math
+import os
 import re
 from dataclasses import dataclass
 
@@ -80,8 +81,29 @@ def _sig_digits(number: bytes) -> int:
     return len(mantissa.lstrip(b"0")) or 1
 
 
+_PRECISION_CACHE: dict[tuple, tuple[float, str]] = {}
+
+
 def step_precision_mm(path: str, mm_per_unit: float) -> tuple[float, str]:
-    """(limit in mm, explanation) from what a STEP file says and shows about its precision."""
+    """(limit in mm, explanation) from what a STEP file says and shows about its precision.
+    Remembered per file version: an assembly asks once for every part it compares, and reading a
+    big file's every coordinate takes seconds."""
+    try:
+        st = os.stat(path)
+        key = (os.path.abspath(path), st.st_mtime_ns, st.st_size, mm_per_unit)
+    except OSError:
+        key = None
+    if key is not None and key in _PRECISION_CACHE:
+        return _PRECISION_CACHE[key]
+    result = _step_precision_mm(path, mm_per_unit)
+    if key is not None:
+        if len(_PRECISION_CACHE) > 64:
+            _PRECISION_CACHE.clear()
+        _PRECISION_CACHE[key] = result
+    return result
+
+
+def _step_precision_mm(path: str, mm_per_unit: float) -> tuple[float, str]:
     with open(path, "rb") as f:
         text = f.read()
     limit, why = KERNEL_PRECISION_MM, f"geometry kernel precision ({fmt_len(KERNEL_PRECISION_MM)})"

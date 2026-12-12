@@ -63,6 +63,19 @@ def skin_of(shape: TopoDS_Shape) -> TopoDS_Shape:
 
 
 @dataclass
+class Part:
+    """One placed part of an assembly (a leaf of the STEP assembly tree): one copy of a definition."""
+
+    path: str  # instance names from the top of the tree: "Main Structure:1/Bulkhead:1"
+    name: str  # what the report calls it: the leaf's own name, with its parents' only when needed to tell it apart
+    definition: str  # the definition it's a copy of, shared by all its copies (an id within one file)
+    definition_name: str
+    shape: TopoDS_Shape  # placed where it sits in the assembly
+    local: TopoDS_Shape  # the definition in its own coordinates
+    trsf: object  # gp_Trsf taking `local` to `shape`
+
+
+@dataclass
 class Model:
     path: str
     format: str  # registry name, e.g. "step", "stl", "3mf"
@@ -84,3 +97,8 @@ class Model:
     warnings: list[str] = field(default_factory=list)
     # Meshes only: connected components, each closed body already oriented outward.
     bodies: list[trimesh.Trimesh] = field(default_factory=list)
+    # STEP assemblies only: every placed part, read from the file's assembly tree. None for a single
+    # part, a file without a tree, or a model whose shape was changed after loading (rescaled, moved).
+    parts: list[Part] | None = None
+    # Measurements worth keeping between steps (per part definition, see theseus.metrics).
+    cache: dict = field(default_factory=dict, repr=False, compare=False)

@@ -39,6 +39,10 @@ class Layer:
     scalars: np.ndarray | None = None  # per-vertex values; when set, coloured by `colormap`
     colormap: object = None  # a matplotlib Colormap
     value_range: tuple[float, float] = (0.0, 1.0)
+    # An assembly's layer, part by part: [(triangle vertices (T*3, 3) and edges (K, 2, 3) in a part
+    # definition's own coordinates, its placements (copies, 3, 4))]. The same geometry as vertices,
+    # faces and edges, which are every copy placed; the 3D page stores each definition just once.
+    pieces: list | None = None
 
 
 @dataclass
@@ -126,21 +130,40 @@ def brep_edges(shape, deflection: float) -> np.ndarray:
     from OCP.BRep import BRep_Tool
     from OCP.BRepAdaptor import BRepAdaptor_Curve
     from OCP.GCPnts import GCPnts_TangentialDeflection
-    from OCP.OCP.collections import IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher as EdgeFaces
+    from OCP.OCP.collections import IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as ShapeMap
     from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
-    from OCP.TopExp import TopExp
+    from OCP.TopExp import TopExp_Explorer
     from OCP.TopoDS import TopoDS
 
-    edge_faces = EdgeFaces()
-    TopExp.MapShapesAndAncestors_s(shape, TopAbs_EDGE, TopAbs_FACE, edge_faces)
+    # Each edge once, and whether it's a seam on every face it bounds. Walked face by face: reading
+    # an edge's face list back from OCP costs ~1 ms an edge, minutes on a big assembly.
+    edges = ShapeMap()
+    seam: list[bool] = []
+    faces = TopExp_Explorer(shape, TopAbs_FACE)
+    while faces.More():
+        face = TopoDS.Face(faces.Current())
+        faces.Next()
+        on_face = TopExp_Explorer(face, TopAbs_EDGE)
+        while on_face.More():
+            edge = TopoDS.Edge(on_face.Current())
+            on_face.Next()
+            i = edges.Add(edge)
+            closed = BRep_Tool.IsClosed_s(edge, face)
+            if i > len(seam):
+                seam.append(closed)
+            else:
+                seam[i - 1] = seam[i - 1] and closed
+    loose = TopExp_Explorer(shape, TopAbs_EDGE, TopAbs_FACE)  # wire geometry, on no face
+    while loose.More():
+        if edges.Add(loose.Current()) > len(seam):
+            seam.append(False)
+        loose.Next()
+
     segments = []
-    for i in range(1, edge_faces.Extent() + 1):
-        edge = TopoDS.Edge(edge_faces.FindKey(i))
-        if BRep_Tool.Degenerated_s(edge):
+    for i in range(1, edges.Extent() + 1):
+        edge = TopoDS.Edge(edges.FindKey(i))
+        if seam[i - 1] or BRep_Tool.Degenerated_s(edge):
             continue
-        faces = list(edge_faces.FindFromIndex(i))
-        if faces and all(BRep_Tool.IsClosed_s(edge, TopoDS.Face(f)) for f in faces):
-            continue  # seam
         curve = BRepAdaptor_Curve(edge)
         sampler = GCPnts_TangentialDeflection(curve, 0.15, deflection)
         pts = np.array([[p.X(), p.Y(), p.Z()] for p in (sampler.Value(j) for j in range(1, sampler.NbPoints() + 1))])
@@ -152,9 +175,14 @@ def brep_edges(shape, deflection: float) -> np.ndarray:
 def model_bounds(model: Model) -> tuple[np.ndarray, np.ndarray]:
     if model.kind == "mesh":
         return model.mesh.bounds[0], model.mesh.bounds[1]
-    from theseus.metrics import bounding_box
+    from theseus.metrics import ASSEMBLY_BOX_MESH_REL, bounding_box
 
-    b = bounding_box(model.shape)
+    if "metrics" in model.cache:  # measured already: measuring again would mesh every face finely
+        b = model.cache["metrics"]["bbox"]
+    elif model.parts:  # the coarser box assemblies are measured with, its mesh cleared after
+        b = bounding_box(model.shape, ASSEMBLY_BOX_MESH_REL, keep_mesh=False)
+    else:
+        b = bounding_box(model.shape)
     return np.array(b[:3]), np.array(b[3:])
 
 
@@ -169,11 +197,32 @@ def model_layer(model: Model, deflection: float | None = None, colour=GREY, opac
 
     if deflection is None:
         deflection = default_deflection(*model_bounds(model))
+    key = ("layer", deflection)  # before/after, the difference and its ghost all draw the same model
+    if key not in model.cache:
+        model.cache[key] = _model_geometry(model, deflection)
+    vertices, faces, edges, pieces = model.cache[key]
+    return Layer(vertices, faces, colour, opacity, edges, pieces=pieces)
+
+
+def _model_geometry(model: Model, deflection: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, list | None]:
+    from theseus.mesh import extract_mesh
+
+    pieces = None
     if model.kind == "mesh":
         vertices, faces = extract_mesh(model, deflection)
         edges = mesh_feature_edges(model.mesh)
+    elif model.parts:
+        from theseus.mesh import assembly_pieces, placed
+
+        # Each definition meshed and its edges drawn once, then placed at every copy.
+        pieces = [(local, brep_edges(body, deflection), rows) for body, local, rows in assembly_pieces(model, deflection)]
+        triangles = [placed(local, rows) for local, _, rows in pieces]
+        vertices = np.concatenate(triangles) if triangles else np.zeros((0, 3))
+        faces = np.arange(len(vertices), dtype=int).reshape(-1, 3)
+        lines = [placed(local_edges, rows) for _, local_edges, rows in pieces]
+        edges = np.concatenate(lines) if lines else np.zeros((0, 2, 3))
     else:
         part = part_of(model.shape)
         vertices, faces = extract_mesh(part, deflection)
         edges = brep_edges(part, deflection)
-    return Layer(vertices, faces, colour, opacity, edges)
+    return vertices, faces, edges, pieces

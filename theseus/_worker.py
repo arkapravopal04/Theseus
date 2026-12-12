@@ -37,9 +37,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--views", action="store_true", help="also draw the standard-views sheet (slow)")
     args = parser.parse_args(argv)
 
-    result, models = analyze_pair(args.old, args.new, args.units)
+    def stage(name: str) -> None:
+        # Where the work is, for a timeout to name (see theseus.isolate.stage_path).
+        try:
+            with open(args.out + ".stage", "w", encoding="utf-8") as f:
+                f.write(name)
+        except OSError:
+            pass
+
+    result, models = analyze_pair(args.old, args.new, args.units, progress=stage)
     _save(result, args.out)
     if args.images:
+        stage("drawing")
         from theseus.analyze import render_images  # text-only runs never load the renderers
 
         render_images(result, models, args.images, args.title or os.path.basename(args.new or args.old),

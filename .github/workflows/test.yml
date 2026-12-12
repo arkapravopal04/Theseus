@@ -42,3 +42,12 @@ jobs:
           /tmp/v/bin/theseus compare "$GITHUB_WORKSPACE/tests/fixtures/cube20.step" \
             "$GITHUB_WORKSPACE/tests/fixtures/bracket_fillets.step" --no-open --no-images --out /tmp/report
           test -s /tmp/report/report.html
+      - name: The AI (MCP) server from the installed wheel answers an MCP client
+        # Older instructions say `pip install "theseus-cad[mcp]"`: that must keep working too.
+        run: |
+          python -m venv /tmp/m
+          /tmp/m/bin/pip install "$(ls dist/*.whl)[mcp]"
+          /tmp/m/bin/theseus mcp --check
+          cd /tmp
+          timeout 300 /tmp/m/bin/python "$GITHUB_WORKSPACE/tests/mcp_smoke.py" /tmp/m/bin/theseus \
+            "$GITHUB_WORKSPACE/tests/fixtures/cube20.step" "$GITHUB_WORKSPACE/tests/fixtures/bracket_fillets.step"

@@ -896,6 +896,9 @@ class Opening:
         return f"at {where(self.centre, self.axis)}"
 
 
+_MAX_OPENING_PAIRS = 400  # facing wall pairs searched for rectangular cutouts (the search grows as their square)
+
+
 def _opening_groups(items: list[tuple[Finding, int | None, int | None]], side: Side,
                     index: int) -> list[tuple[list, str, Opening]]:
     """Added (or removed) rectangular cutouts and pockets: four flat walls facing into one box of
@@ -908,6 +911,8 @@ def _opening_groups(items: list[tuple[Finding, int | None, int | None]], side: S
         s = side.side_of(k)
         if g.type == "plane" and g.axis is not None and s:
             walls.append((x, g, s))
+    if len(walls) > 2 * _MAX_OPENING_PAIRS:
+        return []
     pairs = []  # (x of the lower wall, x of the upper, normal, lower offset, upper offset)
     for a in range(len(walls)):
         for b in range(a + 1, len(walls)):
@@ -917,21 +922,28 @@ def _opening_groups(items: list[tuple[Finding, int | None, int | None]], side: S
             (xl, gl, sl), (xu, gu, su) = sorted((walls[a], walls[b]), key=lambda w: w[1].offset)
             if sl > 0 > su and gu.offset - gl.offset > 1e-9:  # each looks across the empty space at the other
                 pairs.append((xl, xu, gl, gu))
+    if len(pairs) > _MAX_OPENING_PAIRS:
+        return []  # a part reworked wholesale: its faces are listed as they are, not grouped into cutouts
+    axes = [tuple(float(v) for v in pair[2].axis) for pair in pairs]
     out, taken = [], set()
     for p in range(len(pairs)):
         for q in range(p + 1, len(pairs)):
             (a1, b1, l1, u1), (a2, b2, l2, u2) = pairs[p], pairs[q]
-            members = {a1, b1, a2, b2}
-            if len(members) < 4 or members & taken or abs(float(np.dot(l1.axis, l2.axis))) > 1e-6:
+            if a1 in taken or b1 in taken or a2 in taken or b2 in taken or len({a1, b1, a2, b2}) < 4:
                 continue
-            n1, n2 = l1.axis, l2.axis
+            x1, y1, z1 = axes[p]
+            x2, y2, z2 = axes[q]
+            if abs(x1 * x2 + y1 * y2 + z1 * z2) > 1e-6:
+                continue
             w1, w2 = u1.offset - l1.offset, u2.offset - l2.offset
-            d = np.cross(n1, n2)
-            d /= np.linalg.norm(d)
             depth = l1.area / w2
             tol = 1e-3 * max(depth, w1, w2)
             if any(abs(g.area / w - depth) > tol for g, w in ((u1, w2), (l2, w1), (u2, w1))):
                 continue  # not four plain walls of one box: something else cuts into them
+            members = {a1, b1, a2, b2}
+            n1, n2 = l1.axis, l2.axis
+            d = np.cross(n1, n2)
+            d /= np.linalg.norm(d)
             # Every wall stands within the other pair's span, all at the same depth.
             if not all(l2.offset - tol <= float(np.dot(g.centroid, n2)) <= u2.offset + tol for g in (l1, u1)) or \
                     not all(l1.offset - tol <= float(np.dot(g.centroid, n1)) <= u1.offset + tol for g in (l2, u2)):

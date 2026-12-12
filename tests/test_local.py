@@ -185,7 +185,7 @@ def test_compare_writes_an_html_report_with_images(tmp_path, monkeypatch):
     out = tmp_path / "out"
     assert main(["compare", fixture("cube20.step"), fixture("bracket_fillets.step"), "--out", str(out)]) == EXIT_OK
     page = (out / "report.html").read_text(encoding="utf-8")
-    assert "<table>" in page and 'class="badge changed"' in page and f"theseus {theseus.__version__}" in page
+    assert "<table" not in page and 'class="chip changed"' in page and f"theseus {theseus.__version__}" in page
     for name in ("before.png", "after.png", "diff.png", "viewer.html"):
         assert f'href="bracket_fillets.step/{name}"' in page
         assert (out / "bracket_fillets.step" / name).exists()
@@ -309,3 +309,30 @@ def test_error_messages_are_plain_and_give_the_next_step(tmp_path):
     plain = precise_error_text("a.step", "precise comparison failed: ValueError: boom")
     assert "showing size and volume only" in plain and "report it" in plain and "metrics" not in plain
     assert precise_error_text("a.step", "precise comparison failed: ValueError: boom", True).endswith("showing metrics only")
+
+
+def test_app_tells_how_a_comparison_is_going(app):
+    """The page asks every second: which step it's on, and the text answer before the pictures."""
+    content_type, body = _multipart({"old": fixture("cube20.step"), "new": fixture("bracket_fillets.step")})
+    seen: list[dict] = []
+    done = threading.Event()
+
+    def watch():
+        while not done.is_set():
+            status, raw = _get(app.url + "progress?job=test-job_1")
+            assert status == 200
+            seen.append(json.loads(raw))
+            done.wait(0.05)
+
+    watcher = threading.Thread(target=watch, daemon=True)
+    watcher.start()
+    request = urllib.request.Request(app.url + "compare?job=test-job_1", data=body, headers={"Content-Type": content_type})
+    with urllib.request.urlopen(request) as r:
+        data = json.load(r)
+    done.set()
+    watcher.join(10)
+    stages = [s["stage"] for s in seen if s["stage"]]
+    assert "loading" in stages and "drawing" in stages, stages
+    assert any(s["summary"] == data["summary"] and s["stage"] == "drawing" for s in seen)  # text before pictures
+    assert json.loads(_get(app.url + "progress?job=test-job_1")[1]) == {"stage": None, "summary": None}  # forgotten
+    assert json.loads(_get(app.url + "progress?job=../bad")[1]) == {"stage": None, "summary": None}

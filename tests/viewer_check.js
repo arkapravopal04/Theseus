@@ -1,20 +1,17 @@
 // Smoke test for theseus's viewer.html, used by tests/test_viewer.py.
-// Usage: node viewer_check.js <viewer.html> <local three package dir, or "" for the CDN> <screenshot prefix>
+// Usage: node viewer_check.js <viewer.html> <screenshot prefix>
+// Runs with the network blocked: the page must work offline, opened from a file.
 const { chromium } = require('playwright');
 const path = require('path');
-const [page_path, three, out] = process.argv.slice(2);
+const [page_path, out] = process.argv.slice(2);
 (async () => {
   const browser = await chromium.launch({ args: ['--use-gl=swiftshader', '--enable-webgl', '--ignore-gpu-blocklist'] });
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   const errors = [];
   page.on('pageerror', e => errors.push('pageerror: ' + e.message));
   page.on('console', m => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
-  if (three) {  // serve a local copy of the pinned three.js instead of the CDN (offline test runs)
-    await page.route('https://cdn.jsdelivr.net/npm/three@*/**', route => {
-      const rel = route.request().url().replace(/^.*three@[^/]+\//, '');
-      route.fulfill({ path: path.join(three, rel), contentType: 'application/javascript' });
-    });
-  }
+  const fetched = [];
+  await page.route(/^https?:/, route => { fetched.push(route.request().url()); route.abort(); });
   await page.goto('file://' + path.resolve(page_path));
   await page.waitForFunction(() => window.theseusReady === true, null, { timeout: 30000 });
   await page.waitForTimeout(800);
@@ -35,6 +32,6 @@ const [page_path, three, out] = process.argv.slice(2);
   await page.mouse.click(box.x + box.width * 0.55, box.y + box.height * 0.55);
   const measured = await page.textContent('#measure-out');
   const findings = await page.$$eval('li.finding', ls => ls.length);
-  console.log(JSON.stringify({ views, findings, measured, errors }));
+  console.log(JSON.stringify({ views, findings, measured, errors, fetched }));
   await browser.close();
 })();

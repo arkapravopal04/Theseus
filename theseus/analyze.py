@@ -128,6 +128,8 @@ def _assembly_warning(old_m: dict | None, new_m: dict | None, precise: dict | No
         return None
     old_n = old_m["solid_count"] if old_m else None
     new_n = new_m["solid_count"] if new_m else None
+    if precise and precise.get("assembly"):
+        return None  # compared part by part, by name: nothing to warn about
     if precise and precise.get("bodies"):
         message = ("These files hold more than one body. Bodies were matched by shape and position, since part "
                    "names aren't tracked yet: two identical bodies that swapped places read as unchanged.")
@@ -267,10 +269,30 @@ def _per_body(old: Model, new: Model, result: dict) -> bool:
     return True
 
 
+def _compare_assembly(old: Model, new: Model, result: dict) -> bool:
+    """Two assemblies: compare them part by part (see theseus.diff.assembly). True when that
+    comparison is the result; False to fall back on comparing them as one shape each."""
+    from theseus.diff import _sha256
+    from theseus.diff.assembly import compare_assembly
+
+    try:
+        if _sha256(old.path) == _sha256(new.path):
+            return False  # the usual "byte-for-byte identical", which is instant
+        precise = compare_assembly(old, new)
+    except Exception:  # noqa: BLE001 — the whole-file comparison still stands
+        return False
+    if precise is None:
+        return False
+    result["precise"] = precise
+    return True
+
+
 def _compare(old: Model, new: Model, result: dict, models: dict | None) -> None:
     # A quick first look decides what to compare: measuring every spline face of a part that
     # turns out to have moved takes minutes, all thrown away. Only what's reported is measured finely.
     exact = old.kind == new.kind == "brep"
+    if exact and old.parts and new.parts and _compare_assembly(old, new, result):
+        return
     try:
         result["precise"] = precise_diff(old, new, coarse=exact).to_dict()
     except Exception as e:  # noqa: BLE001 — the metrics diff still stands without it
@@ -315,11 +337,12 @@ def rescaled(model: Model, factor: float, note: str) -> Model:
             b.apply_scale(factor)
             bodies.append(b)
         return dataclasses.replace(model, mesh=mesh, bodies=bodies, units_note=note, warnings=list(model.warnings),
-                                   mm_per_file_unit=model.mm_per_file_unit * factor)
+                                   mm_per_file_unit=model.mm_per_file_unit * factor, cache={})
     from theseus.formats.brep import scale_shape
 
-    return dataclasses.replace(model, shape=scale_shape(model.shape, factor), units_note=note,
-                               warnings=list(model.warnings), mm_per_file_unit=model.mm_per_file_unit * factor)
+    return dataclasses.replace(model, shape=scale_shape(model.shape, factor), units_note=note, parts=None,
+                               warnings=list(model.warnings), mm_per_file_unit=model.mm_per_file_unit * factor,
+                               cache={})
 
 
 def _size(model: Model) -> np.ndarray:
@@ -485,31 +508,123 @@ def analyze_models(old: Model | None, new: Model | None, models: dict | None = N
     return result
 
 
-def analyze_pair(old_path: str | None, new_path: str | None,
-                 units: str | None = None) -> tuple[dict, dict[str, Model | None]]:
+def _measure_now(model: Model, alone: bool = True) -> None:
+    """Measure the model now. alone=False: the other file is being measured in a second process at
+    the same time, so this one keeps to one core (more processes would only slow both down)."""
+    from theseus.metrics import measuring_on_one_core
+
+    try:
+        if alone:
+            compute_metrics(model)  # kept in model.cache for analyze_models
+        else:
+            with measuring_on_one_core():
+                compute_metrics(model)
+    except Exception:  # noqa: BLE001 — analyze_models measures it again and reports the problem
+        pass
+
+
+PARALLEL_LOAD_MIN_MB = 1.0  # below this a file loads in about the time a second process takes to start
+_PARALLEL_FORMATS = ("step", "iges")
+
+
+class _LoadAside:
+    """Loads (and measures) a file in a child process (theseus._load_worker) while this one loads
+    the other file. model() waits for it; None means load it here after all (the child failed,
+    or it's a mesh, which loads fast anyway)."""
+
+    def __init__(self, path: str, units: str | None):
+        import subprocess
+        import sys
+        import tempfile
+
+        import theseus
+
+        self._tmp = tempfile.TemporaryDirectory(prefix="theseus-load-")
+        env = dict(os.environ)
+        parent = os.path.dirname(os.path.dirname(os.path.abspath(theseus.__file__)))
+        env["PYTHONPATH"] = os.pathsep.join(p for p in (parent, env.get("PYTHONPATH")) if p)
+        env["THESEUS_NO_PARALLEL_MEASURE"] = "1"  # this process measures the other file meanwhile
+        cmd = [sys.executable, "-m", "theseus._load_worker", path, self._tmp.name] + ([units] if units else [])
+        self._proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def model(self) -> Model | None:
+        from theseus._load_worker import read
+
+        try:
+            if self._proc.wait() != 0 or not os.path.exists(os.path.join(self._tmp.name, "model.pickle")):
+                return None
+            return read(self._tmp.name)
+        except LoadError:
+            raise
+        except Exception:  # noqa: BLE001 — loading it here gives the same answer, just later
+            return None
+        finally:
+            self._tmp.cleanup()
+
+    def close(self) -> None:
+        if self._proc.poll() is None:
+            self._proc.kill()
+            self._proc.wait()
+        self._tmp.cleanup()
+
+
+def _load_aside(old_path: str | None, new_path: str | None, units: str | None) -> _LoadAside | None:
+    """Start loading the old file in a child process, when both files are big exact-geometry files."""
+    if not (old_path and new_path and os.path.isfile(old_path) and os.path.isfile(new_path)):
+        return None
+    if os.environ.get("THESEUS_NO_PARALLEL_LOAD"):
+        return None
+    fmt = detect(old_path)
+    if fmt is None or fmt.name not in _PARALLEL_FORMATS or os.path.getsize(old_path) < PARALLEL_LOAD_MIN_MB * 1e6:
+        return None
+    try:
+        return _LoadAside(old_path, units)
+    except Exception:  # noqa: BLE001 — load both here, one after the other
+        return None
+
+
+def analyze_pair(old_path: str | None, new_path: str | None, units: str | None = None,
+                 progress=None) -> tuple[dict, dict[str, Model | None]]:
     """Load whichever versions exist and analyze them. Load failures are reported per version
     in old_error/new_error; not_cad is set when no version present is CAD content at all.
 
     Returns (result, models): the models are for render_images, kept separate so a caller can
-    save the result before drawing — pictures must never cost the text report."""
+    save the result before drawing — pictures must never cost the text report.
+    progress(stage): called with "loading" and then "comparing", so a timeout can say which was slow."""
+    if progress:
+        progress("loading")
     models: dict[str, Model | None] = {"old": None, "new": None}
     errors: dict[str, str | None] = {"old": None, "new": None}
     present = not_cad = 0
-    for side, path in (("old", old_path), ("new", new_path)):
-        if path is None:
-            continue
-        present += 1
-        try:
-            if os.path.isfile(path) and detect(path) is None:
-                not_cad += 1
-                errors[side] = f"{path} is not a recognised CAD file"
+    aside = _load_aside(old_path, new_path, units)
+    try:
+        # The new file here while the old one loads in the child; then the old one, from the child.
+        for side, path in (("new", new_path), ("old", old_path)):
+            if path is None:
                 continue
-            models[side] = load_model(path, units)
-        except LoadError as e:
-            errors[side] = str(e)
-        except Exception as e:  # noqa: BLE001 — any loader bug should become one skipped file
-            errors[side] = f"unexpected {type(e).__name__}: {e}"
+            present += 1
+            try:
+                if os.path.isfile(path) and detect(path) is None:
+                    not_cad += 1
+                    errors[side] = f"{path} is not a recognised CAD file"
+                    continue
+                if side == "old" and aside is not None:
+                    models[side] = aside.model()
+                    aside = None
+                if models[side] is None:
+                    models[side] = load_model(path, units)
+                if side == "new" and old_path and models[side].kind == "brep":
+                    _measure_now(models[side], alone=aside is None)  # while the child is busy with the old file
+            except LoadError as e:
+                errors[side] = str(e)
+            except Exception as e:  # noqa: BLE001 — any loader bug should become one skipped file
+                errors[side] = f"unexpected {type(e).__name__}: {e}"
+    finally:
+        if aside is not None:
+            aside.close()
 
+    if progress:
+        progress("comparing")
     result = analyze_models(models["old"], models["new"], models)
     result.update(old_error=errors["old"], new_error=errors["new"], not_cad=bool(present) and not_cad == present,
                   images={}, images_error=None)

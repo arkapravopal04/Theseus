@@ -3,6 +3,55 @@
 Releases are tagged `vX.Y.Z`; the floating `v1` tag (what `uses: arkapravopal04/theseus@v1`
 resolves to) is moved to each new 1.x release by `.github/workflows/release.yml`.
 
+## 1.5.0 — 2026-12-12
+
+The launch release: assemblies, a normal Windows installer, a new look, and more AI tools.
+
+### Assemblies, part by part
+- Assemblies are compared part by part, the way an engineer reads them: parts are matched by their
+  place in the assembly tree, then by name, then by shape (a renamed part), and each one is
+  unchanged, moved, edited, added, removed or replaced. Only edited parts get the detailed face
+  comparison, so a big assembly takes minutes, not hours. Every finding names its part
+  ("Plate:1: hole at (50, 25) got wider: Ø8 → Ø10 mm"), and the headline counts them
+  ("53 → 54 parts: 1 edited, 1 added; 52 unchanged").
+- Both files load at the same time, and part measurements use every core.
+
+### Install without a terminal (Windows)
+- `Theseus-Setup.exe` on each release: a normal installer, no admin rights and no Python needed.
+  It installs theseus with its own Python, adds **Theseus** to the Start menu (it opens the drop
+  page, with no console window), and can connect your AI apps. Uninstalling puts the AI apps'
+  settings back.
+- One-line installs for people at home in a terminal: `install.ps1` (Windows) and `install.sh`
+  (macOS, Linux) on each release.
+- The app started from the Start menu stops by itself after 30 minutes without use, and opening it
+  again reuses one that's still running.
+
+### A new look
+- Reports, the drop page and the 3D view share one design: a drafting-paper background with a
+  cutting-mat grid, navy ink and one orange accent, and the logo with "Theseus" under it.
+- Dark mode: it follows your computer's setting, and a button at the top right switches it.
+- The 3D view works offline: three.js is now built into theseus and into every 3D page, instead of
+  loading from the internet.
+- The report no longer repeats a one-file overview table, and file names keep their case.
+
+### More AI tools
+- `theseus setup ai` also finds Cline and Roo Code (in VS Code, Cursor and Windsurf), VS Code
+  Insiders, Gemini CLI, Codex (TOML config, the rest of the file left as it was), Kiro, LM Studio,
+  Amazon Q, Copilot CLI and Antigravity.
+- `theseus setup ai --remove` takes theseus back out, and puts back an entry from another theseus
+  install that it had replaced.
+- One-click "Add to Cursor" and "Add to VS Code" buttons in the README.
+
+### More trustworthy
+- A symmetric part that was flipped over no longer reads only as "moved": the files can't tell a
+  flip from a move then, and the report now says so.
+
+### Other
+- A Privacy section in the README (theseus collects nothing), and license notices for the bundled
+  uv and three.js.
+- CI installs the built package with the `[mcp]` extra and talks to its MCP server the way an AI
+  app does.
+
 ## 1.4.1 — 2026-12-10
 
 Docs and package page only; no change to what theseus does.

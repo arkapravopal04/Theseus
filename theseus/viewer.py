@@ -2,21 +2,33 @@
 before / after / overlay / difference, slice with a section plane, measure, and jump to each
 numbered finding.
 
-The geometry is embedded in the page (the same layers the report images are drawn from), so the
-file works offline once three.js is cached; three.js itself loads from jsDelivr at a pinned version.
+The geometry is embedded in the page (the same layers the report images are drawn from), and so is
+three.js (vendored in theseus/vendor/three), so the file works offline, opened straight from disk.
 """
 
 from __future__ import annotations
 
 import base64
+import functools
 import html
 import json
+import os
 
 import numpy as np
 
+from theseus import style
 from theseus.render.scene import EDGE_COLOUR, Layer
 
 THREE_VERSION = "0.160.0"
+# three.js ships inside theseus (theseus/vendor/three, from the npm package, checksum-verified) and is
+# built into every 3D page as a data: URL, so the page works offline and opened straight from a file.
+_THREE_FILE = os.path.join(os.path.dirname(__file__), "vendor", "three", "three.module.min.js")
+
+
+@functools.lru_cache(maxsize=1)
+def three_module_url() -> str:
+    with open(_THREE_FILE, "rb") as f:
+        return "data:text/javascript;base64," + base64.b64encode(f.read()).decode("ascii")
 MAX_TRIANGLES = 1_500_000  # beyond this the page gets too heavy to open comfortably
 
 
@@ -29,7 +41,39 @@ def _b64(array: np.ndarray, dtype) -> str:
 REMOVED_OPACITY = 0.4
 
 
-def _layer_json(layer: Layer, opacity: float | None = None) -> dict:
+class _Shapes:
+    """The 3D page's table of part shapes: each distinct definition stored once, however many
+    views and copies use it (a re-export's before, after and difference are the same parts)."""
+
+    def __init__(self) -> None:
+        self.table: list[dict] = []
+        self._index: dict[bytes, int] = {}
+
+    def add(self, local: np.ndarray, edges: np.ndarray) -> int:
+        import hashlib
+
+        positions = np.ascontiguousarray(local, dtype=np.float32)
+        lines = np.ascontiguousarray(edges.reshape(-1, 3), dtype=np.float32)
+        key = hashlib.sha1(positions.tobytes() + b"|" + lines.tobytes()).digest()
+        if key not in self._index:
+            self._index[key] = len(self.table)
+            self.table.append({"positions": _b64(positions, np.float32),
+                               "edges": _b64(lines, np.float32) if len(lines) else None})
+        return self._index[key]
+
+
+def _layer_json(layer: Layer, opacity: float | None = None, shapes: _Shapes | None = None) -> dict:
+    if layer.pieces is not None and layer.scalars is None:
+        # An assembly: each part definition once, with where its copies go. A printer's hundreds
+        # of identical screws cost one screw.
+        shapes = shapes if shapes is not None else _Shapes()
+        return {
+            "pieces": [{"shape": shapes.add(local, edges), "placements": _b64(rows.reshape(-1, 12), np.float32)}
+                       for local, edges, rows in layer.pieces if len(local) and len(rows)],
+            "color": list(layer.colour),
+            "opacity": layer.opacity if opacity is None else opacity,
+            "colors": None,
+        }
     out = {
         "positions": _b64(layer.vertices, np.float32),
         "indices": _b64(layer.faces, np.uint32),
@@ -55,7 +99,9 @@ def _diff_opacity(view: str, layer: Layer) -> float | None:
 
 
 def triangle_count(*layer_lists: list[Layer]) -> int:
-    return sum(len(layer.faces) for layers in layer_lists for layer in layers)
+    """How many triangles the 3D page stores: an assembly's part definitions once each."""
+    return sum(sum(len(local) // 3 for local, _, _ in layer.pieces) if layer.pieces is not None and layer.scalars is None
+               else len(layer.faces) for layers in layer_lists for layer in layers)
 
 
 def _legend_json(legend) -> list:
@@ -75,11 +121,13 @@ def write_viewer(out_path: str, title: str, views: dict[str, list[Layer]], bound
                  legend: list[tuple[tuple, str]], summary: str = "", technical: bool = False,
                  technical_legend: list[tuple[tuple, str]] | None = None) -> None:
     """views: {"before"|"after"|"diff": layers}. findings: [{"n": 1, "what": ..., "at": [x, y, z] | None}]."""
+    shapes = _Shapes()
     data = {
         "title": title,
         "summary": summary,
-        "views": {name: [_layer_json(layer, _diff_opacity(name, layer)) for layer in layers]
+        "views": {name: [_layer_json(layer, _diff_opacity(name, layer), shapes) for layer in layers]
                   for name, layers in views.items()},
+        "shapes": shapes.table,
         "bounds": [[round(float(v), 3) + 0.0 for v in bounds[0]], [round(float(v), 3) + 0.0 for v in bounds[1]]],
         "technical": technical,
         "findings": findings,
@@ -87,7 +135,11 @@ def write_viewer(out_path: str, title: str, views: dict[str, list[Layer]], bound
         "legendTechnical": _legend_json(technical_legend if technical_legend is not None else legend),
         "edgeColor": "#%02x%02x%02x" % tuple(int(c * 255) for c in EDGE_COLOUR),
     }
-    page = _TEMPLATE.replace("__TITLE__", html.escape(title)).replace("__THREE__", THREE_VERSION)
+    page = _TEMPLATE.replace("__TITLE__", html.escape(title)).replace("__THREE__", THREE_VERSION).replace(
+        "__THREE_URL__", three_module_url()).replace(
+        "__BASE__", style.BASE_CSS).replace("__FAVICON__", style.FAVICON).replace(
+        "__LOGO__", style.brand(small=True)).replace("__THEME_SCRIPT__", style.THEME_SCRIPT).replace(
+        "__THEME_BUTTON__", style.THEME_BUTTON)
     # Every "<" escaped (still valid JSON): no file name can close or open a tag in the page.
     page = page.replace("__DATA__", json.dumps(data).replace("<", "\\u003c"))
     with open(out_path, "w", encoding="utf-8") as f:
@@ -100,51 +152,68 @@ _TEMPLATE = r"""<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>__TITLE__ — 3D view</title>
-<style>
-  :root { --bg: #f6f7f9; --panel: #ffffff; --text: #111827; --muted: #6b7280; --line: #e5e7eb; --accent: #2563eb; }
-  @media (prefers-color-scheme: dark) { :root { --bg: #0f1115; --panel: #171a21; --text: #e5e7eb; --muted: #9ca3af; --line: #2a2f3a; --accent: #60a5fa; } }
-  * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, sans-serif; }
-  #app { display: grid; grid-template-columns: 1fr 320px; height: 100%; }
-  #stage { position: relative; overflow: hidden; }
+__FAVICON__
+__THEME_SCRIPT__
+<style>__BASE__
+  html, body { height: 100%; font-size: 14px; line-height: 1.45; }
+  body { background-image: none; }
+  #app { display: grid; grid-template-columns: minmax(0, 1fr) 340px; height: 100%; }
+  #main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  #bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 12px; background: var(--sheet);
+         border-bottom: 1px solid var(--line); }
+  #bar .brand { margin-right: 4px; }
+  #bar .theme { margin-left: auto; }
+  #stage { position: relative; overflow: hidden; flex: 1; min-height: 0; }
   #stage canvas { display: block; }
-  #bar { position: absolute; top: 12px; left: 12px; right: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .group { display: flex; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-  .group button { border: 0; background: none; color: var(--text); padding: 7px 12px; cursor: pointer; font: inherit; }
+  .group { display: flex; background: var(--sheet); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .group button { border: 0; background: none; color: var(--ink); padding: 6px 11px; cursor: pointer; font: inherit; font-size: 13px; }
+  .group button:hover { background: var(--paper); }
   .group button + button { border-left: 1px solid var(--line); }
-  .group button.on { background: var(--accent); color: #fff; }
-  .group label { padding: 7px 10px; display: flex; gap: 6px; align-items: center; }
-  #measure-out { position: absolute; bottom: 12px; left: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; display: none; }
-  #side { border-left: 1px solid var(--line); background: var(--panel); padding: 16px; overflow-y: auto; }
-  h1 { font-size: 15px; margin: 0 0 4px; word-break: break-all; }
+  .group button.on { background: var(--ink); color: var(--sheet); }
+  .group label { padding: 6px 10px; display: flex; gap: 6px; align-items: center; font-size: 13px; }
+  .group select { font: inherit; }
+  input[type=range] { accent-color: var(--accent); }
+  #measure-out { position: absolute; bottom: 12px; left: 12px; background: var(--sheet); border: 1px solid var(--line); border-radius: 8px;
+                 padding: 6px 10px; display: none; font-family: var(--mono); font-size: 13px; }
+  #side { border-left: 1px solid var(--line); background: var(--sheet); padding: 16px 18px; overflow-y: auto; }
+  h1 { font: 600 15px var(--mono); margin: 0 0 6px; word-break: break-all; }
+  h3 { font: 600 11px var(--mono); letter-spacing: 1px; text-transform: uppercase; color: var(--muted); margin: 18px 0 6px; }
   .muted { color: var(--muted); }
-  ol { padding-left: 0; list-style: none; }
-  li.finding { padding: 8px; border-radius: 6px; cursor: pointer; display: flex; gap: 8px; }
-  li.finding:hover { background: var(--bg); }
-  .num { flex: none; width: 22px; height: 22px; border-radius: 50%; background: #1f2937; color: #fff; font-size: 12px; font-weight: 600; display: grid; place-items: center; }
+  #side > p.muted { font-size: 12px; border-top: 1px solid var(--line); padding-top: 12px; }
+  ol { padding-left: 0; list-style: none; margin: 0; }
+  li.finding { padding: 8px; border-radius: 6px; cursor: pointer; display: flex; gap: 10px; }
+  li.finding:hover { background: var(--paper); }
+  .num { flex: none; width: 22px; height: 22px; border-radius: 50%; background: #1B2433; color: #fff; font: 600 12px var(--mono);
+         display: grid; place-items: center; box-shadow: 0 0 0 2px #fff; }
+  .legend { margin-top: 8px; font-size: 13px; } .legend div { margin: 2px 0; }
   .legend span { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
   #pivot { position: absolute; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%; background: var(--accent); border: 2px solid #fff; pointer-events: none; display: none; }
   .marker { position: absolute; transform: translate(-50%, -50%); pointer-events: none; }
-  @media (max-width: 760px) { #app { grid-template-columns: 1fr; grid-template-rows: 60% 40%; } #side { border-left: 0; border-top: 1px solid var(--line); } }
+  @media (max-width: 760px) { #app { grid-template-columns: 1fr; grid-template-rows: 62% 38%; }
+                              #side { border-left: 0; border-top: 1px solid var(--line); } }
 </style>
 </head>
 <body>
 <div id="app">
-  <div id="stage">
+  <div id="main">
     <div id="bar">
+      __LOGO__
       <div class="group" id="views"></div>
-      <div class="group">
-        <label>Cut view <select id="axis"><option value="">off</option><option>X</option><option>Y</option><option>Z</option></select></label>
-        <label><input id="cut" type="range" min="0" max="1000" value="500" disabled></label>
-      </div>
       <div class="group" id="style" title="How surfaces are drawn">
         <button data-style="solid" class="on">Solid</button><button data-style="xray">See-through</button><button data-style="wire">Wireframe</button></div>
       <div class="group" id="std" title="Standard views">
         <button data-v="iso">Iso</button><button data-v="front">Front</button><button data-v="top">Top</button><button data-v="right">Right</button><button id="reset" title="Fit the whole part (F, or double-click)">Fit</button></div>
+      <div class="group">
+        <label>Cut <select id="axis"><option value="">off</option><option>X</option><option>Y</option><option>Z</option></select></label>
+        <label><input id="cut" type="range" min="0" max="1000" value="500" disabled></label>
+      </div>
       <div class="group"><button id="measure">Measure</button></div>
+      __THEME_BUTTON__
     </div>
-    <div id="measure-out"></div>
-    <div id="pivot"></div>
+    <div id="stage" class="mat">
+      <div id="measure-out"></div>
+      <div id="pivot"></div>
+    </div>
   </div>
   <aside id="side">
     <h1 id="title"></h1>
@@ -157,8 +226,7 @@ _TEMPLATE = r"""<!doctype html>
   </aside>
 </div>
 <script type="importmap">
-{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@__THREE__/build/three.module.js",
-               "three/addons/": "https://cdn.jsdelivr.net/npm/three@__THREE__/examples/jsm/" } }
+{ "imports": { "three": "__THREE_URL__" } }
 </script>
 <script id="data" type="application/json">__DATA__</script>
 <script type="module">
@@ -173,12 +241,12 @@ document.getElementById("legend").innerHTML = (data.technical ? data.legendTechn
 const decode = (b64, Type) => { const bin = atob(b64); const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i); return new Type(bytes.buffer); };
 
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });  // see-through: the mat shows behind the model
 renderer.setPixelRatio(window.devicePixelRatio);
 renderer.localClippingEnabled = true;
 stage.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(getComputedStyle(document.body).getPropertyValue("--bg").trim() || "#f6f7f9");
+scene.background = null;  // the page's cutting mat (light or dark) shows through the canvas
 scene.add(new THREE.HemisphereLight(0xffffff, 0x8899aa, 1.6));
 const key = new THREE.DirectionalLight(0xffffff, 1.6); scene.add(key);
 
@@ -211,22 +279,66 @@ setView("iso");
 
 const clip = new THREE.Plane(new THREE.Vector3(1, 0, 0), 0);
 const groups = {};
+// The page's part shapes, each decoded once and shared by every view and copy that uses it.
+const shapeCache = new Map();
+function shapeOf(i) {
+  if (!shapeCache.has(i)) {
+    const s = data.shapes[i], geom = new THREE.BufferGeometry();
+    geom.setAttribute("position", new THREE.BufferAttribute(decode(s.positions, Float32Array), 3));
+    shapeCache.set(i, { geom, edges: s.edges ? decode(s.edges, Float32Array) : null });
+  }
+  return shapeCache.get(i);
+}
 for (const [name, layers] of Object.entries(data.views)) {
   const group = new THREE.Group();
   for (const layer of layers) {
-    const geom = new THREE.BufferGeometry();
-    geom.setAttribute("position", new THREE.BufferAttribute(decode(layer.positions, Float32Array), 3));
-    geom.setIndex(new THREE.BufferAttribute(decode(layer.indices, Uint32Array), 1));
-    if (layer.colors) geom.setAttribute("color", new THREE.BufferAttribute(decode(layer.colors, Float32Array), 3));
-    geom.computeVertexNormals();
     const mat = new THREE.MeshStandardMaterial({ color: layer.colors ? 0xffffff : new THREE.Color(...layer.color),
       vertexColors: !!layer.colors, flatShading: true, roughness: 0.7, metalness: 0, side: THREE.DoubleSide,
       transparent: layer.opacity < 1, opacity: layer.opacity, depthWrite: layer.opacity >= 1,
       polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
-    group.add(new THREE.Mesh(geom, mat));
-    if (layer.edges) {
+    let edges = layer.edges ? decode(layer.edges, Float32Array) : null;
+    if (layer.pieces) {
+      // An assembly: each part definition once, drawn at every copy's placement; its edges placed here.
+      const lines = [];
+      for (const piece of layer.pieces) {
+        const shape = shapeOf(piece.shape), geom = shape.geom;
+        const rows = decode(piece.placements, Float32Array), copies = rows.length / 12;
+        const mesh = new THREE.InstancedMesh(geom, mat, copies), m = new THREE.Matrix4();
+        for (let i = 0; i < copies; i++) {
+          const r = rows.subarray(12 * i, 12 * i + 12);
+          mesh.setMatrixAt(i, m.set(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], 0, 0, 0, 1));
+        }
+        mesh.computeBoundingSphere(); mesh.frustumCulled = false;
+        group.add(mesh);
+        if (!shape.edges) continue;
+        const local = shape.edges, n = local.length / 3;
+        const out = new Float32Array(local.length * copies);
+        for (let i = 0; i < copies; i++) {
+          const r = rows.subarray(12 * i, 12 * i + 12);
+          for (let k = 0, o = i * local.length; k < n; k++, o += 3) {
+            const x = local[3 * k], y = local[3 * k + 1], z = local[3 * k + 2];
+            out[o] = r[0] * x + r[1] * y + r[2] * z + r[3];
+            out[o + 1] = r[4] * x + r[5] * y + r[6] * z + r[7];
+            out[o + 2] = r[8] * x + r[9] * y + r[10] * z + r[11];
+          }
+        }
+        lines.push(out);
+      }
+      if (lines.length) {
+        edges = new Float32Array(lines.reduce((s, a) => s + a.length, 0));
+        let at = 0; for (const a of lines) { edges.set(a, at); at += a.length; }
+      }
+    } else {
+      const geom = new THREE.BufferGeometry();
+      geom.setAttribute("position", new THREE.BufferAttribute(decode(layer.positions, Float32Array), 3));
+      geom.setIndex(new THREE.BufferAttribute(decode(layer.indices, Uint32Array), 1));
+      if (layer.colors) geom.setAttribute("color", new THREE.BufferAttribute(decode(layer.colors, Float32Array), 3));
+      geom.computeVertexNormals();
+      group.add(new THREE.Mesh(geom, mat));
+    }
+    if (edges) {
       const eg = new THREE.BufferGeometry();
-      eg.setAttribute("position", new THREE.BufferAttribute(decode(layer.edges, Float32Array), 3));
+      eg.setAttribute("position", new THREE.BufferAttribute(edges, 3));
       const lineMat = new THREE.LineBasicMaterial({ color: data.edgeColor,
         transparent: layer.opacity < 1, opacity: Math.min(1, layer.opacity + 0.25) });
       // Wireframe draws the lines in the surface's own colour (added green, removed red, part grey).
@@ -412,7 +524,7 @@ el.addEventListener("click", e => {
   picks.push(point); if (picks.length > 2) picks = [point];
   if (line) { scene.remove(line); line = null; }
   if (picks.length === 2) {
-    line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(picks), new THREE.LineBasicMaterial({ color: 0x2563eb, depthTest: false }));
+    line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(picks), new THREE.LineBasicMaterial({ color: 0xE8762C, depthTest: false }));
     scene.add(line);
     const d = picks[0].distanceTo(picks[1]);
     out.textContent = `${d.toFixed(d < 1 ? 4 : 3)} mm  (Δ ${picks[1].clone().sub(picks[0]).toArray().map(v => v.toFixed(3)).join(", ")})`;
