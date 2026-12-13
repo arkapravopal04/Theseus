@@ -369,7 +369,7 @@ def test_workflow_paths_filter_matches_supported_formats():
 def test_readme_shows_the_workflow_that_setup_github_writes():
     from theseus.integrate import workflow_yaml
 
-    with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as f:
+    with open(os.path.join(ROOT, "docs", "guide.md"), encoding="utf-8") as f:
         assert workflow_yaml() in f.read()
 
 

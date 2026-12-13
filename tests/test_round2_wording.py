@@ -93,7 +93,7 @@ def test_table_cell_drops_only_a_whole_label(status, headline, cell):
 
 
 def test_readme_table_rows_match_real_output():
-    readme = open(os.path.join(os.path.dirname(__file__), "..", "README.md"), encoding="utf-8").read()
+    readme = open(os.path.join(os.path.dirname(__file__), "..", "docs", "details.md"), encoding="utf-8").read()
     assert "| `plate.step` | tiny change | part got 0.001 mm longer" in readme
     assert "| `housing.step` | identical | identical (re-export) |" in readme
     r = run("hole_wider")

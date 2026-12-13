@@ -156,7 +156,7 @@ def test_cursor_link_is_the_documented_format():
 
 
 def test_readme_buttons_match_the_links():
-    readme = open(os.path.join(os.path.dirname(__file__), "..", "README.md"), encoding="utf-8").read()
+    readme = open(os.path.join(os.path.dirname(__file__), "..", "docs", "guide.md"), encoding="utf-8").read()
     assert f"]({sf.cursor_install_link()})" in readme
     assert f"]({sf.vscode_install_link()})" in readme
 
