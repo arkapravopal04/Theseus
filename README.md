@@ -82,9 +82,18 @@ downloads theseus and everything it needs (about 1.4 GB, a few minutes), puts **
 Start menu, and can connect your AI apps (Claude, Cursor, VS Code, …) if you leave that box ticked.
 Opening Theseus shows a page in your browser where you drop the old and the new file.
 
-Windows may say *"Windows protected your PC"* the first time, because the installer isn't
-code-signed yet: click **More info**, then **Run anyway**. To remove it, use *Settings → Apps*
-like any other program; your AI apps' settings are put back the way they were.
+**Windows will warn you, and that's expected.** Theseus is new and the installer isn't code-signed
+yet, so Windows doesn't recognise it. Two screens may appear:
+
+1. **Your browser blocks the download** ("isn't commonly downloaded"). In Edge: click **…** next to
+   the download → **Keep** → **Show more** → **Keep anyway**. In Chrome: click **Keep**.
+2. **"Windows protected your PC"** when you open it. Click **More info**, then **Run anyway**.
+
+Rather not click past warnings? The one-command install below never shows them.
+([Code signing policy](https://github.com/arkapravopal04/Theseus/blob/main/CODE_SIGNING_POLICY.md))
+
+To remove Theseus, use *Settings → Apps* like any other program; your AI apps' settings are put
+back the way they were.
 
 **One command** (Windows PowerShell, or a macOS/Linux terminal). These install
 [uv](https://docs.astral.sh/uv/) if you don't have it, then theseus with its own Python:
@@ -503,3 +512,8 @@ MIT for this project's code. The geometry kernel underneath (OpenCascade Technol
 `THIRD-PARTY-NOTICES.txt`. The 3D view has [three.js](https://threejs.org) (MIT) built in; its
 license is in `theseus/vendor/three/LICENSE` and its notice stays at the top of the script inside
 each page.
+
+## Code signing policy
+
+See [CODE_SIGNING_POLICY.md](https://github.com/arkapravopal04/Theseus/blob/main/CODE_SIGNING_POLICY.md): what is signed, who approves each release,
+and the privacy statement.
