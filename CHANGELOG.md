@@ -3,6 +3,16 @@
 Releases are tagged `vX.Y.Z`; the floating `v1` tag (what `uses: arkapravopal04/theseus@v1`
 resolves to) is moved to each new 1.x release by `.github/workflows/release.yml`.
 
+## 1.5.1 — 2026-12-15
+
+A new front page; no change to what theseus does.
+
+- The GitHub page and the PyPI page start with theseus's real 3D view of an edited gear and of an
+  assembly, then how to install. The full instructions moved to `docs/` (install, user guide,
+  details).
+- The Windows installer's download warning ("Windows protected your PC") is explained step by
+  step, with the one-command install as a way around it, and a code signing policy is published.
+
 ## 1.5.0 — 2026-12-12
 
 The launch release: assemblies, a normal Windows installer, a new look, and more AI tools.
